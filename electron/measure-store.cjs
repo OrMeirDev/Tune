@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { actionComparisons, compare, diskPair, latestByMetric, validRecord } = require('./domain/measurement-policy.cjs');
 const { csvCell } = require('./report.cjs');
+const { customerReport } = require('./customer-report.cjs');
 
 function createMeasureStore({ file, max = 3000 }) {
   let cache = null;
@@ -54,6 +55,11 @@ function createMeasureStore({ file, max = 3000 }) {
     view(actions) {
       const list = read();
       return { records: list.slice(0, 200), latest: latestByMetric(list), changes: actionComparisons([].concat(actions || []), list) };
+    },
+    // Local customer-facing report. It uses all retained records so the policy can retain
+    // the correct change boundaries; the report itself renders the stated 24-hour period.
+    customerReport(actions, { lang = 'en', generatedAt } = {}) {
+      return customerReport({ actions, records: read(), generatedAt }, lang);
     },
     // The history as a spreadsheet (CSV, opens in Excel), newest first, in English like the
     // hardware report so it can be attached to a support request as is.

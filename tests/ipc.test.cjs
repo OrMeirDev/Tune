@@ -55,6 +55,7 @@ function world({ policy = 'open', license = () => ({ state: 'none', features: []
       view: (actions) => ({ records: measured, latest: {}, changes: actions }),
     },
     exportMeasurements: () => ok('C:\\dl\\Tune-measurements.csv'),
+    exportCustomerReport: rec('exportCustomerReport', ok('C:\\dl\\Tune-report.html')),
     licensing: Object.fromEntries(['status', 'startOwner', 'confirmOwner', 'activate', 'recover', 'retry', 'refresh', 'reset']
       .map((m) => [m, (...args) => { calls.push([`licensing.${m}`, ...args]); return ok({ license: { state: 'none' } }); }])),
     entitlements: (() => { const e = createEntitlements({ policy, license }); return { check: e.check, featureOf: (c) => FEATURE_OF[c] || null }; })(),
@@ -100,7 +101,7 @@ test('a request from a foreign sender runs nothing', async () => {
   const w = world();
   await w.scanned();
   const spoof = { sender: { mainFrame: { url: PAGE } }, senderFrame: { url: PAGE } };
-  for (const [name, args] of [['drv:install', [[GUID1], 'all']], ['junk:clean', [['userTemp']]], ['restore:create', []], ['service:uninstall', []], ['settings:setLang', ['he']]]) {
+  for (const [name, args] of [['drv:install', [[GUID1], 'all']], ['junk:clean', [['userTemp']]], ['restore:create', []], ['service:uninstall', []], ['measure:report', []], ['settings:setLang', ['he']]]) {
     assert.deepEqual(await dispatch(w.channels[name], spoof, args, w.trusted), REFUSED, name);
   }
   assert.equal(w.calls.length, 0);
@@ -118,6 +119,7 @@ test('malformed requests run nothing', async () => {
     ['bios:download', [{ url: 'https://evil.example/b.zip' }]], ['drv:gpuInstaller', [42]],
     ['measure:take', ['benchmark']], ['measure:take', [{ metric: 'restCpuTempC', value: 20 }]], ['measure:take', []],
     ['measure:list', ['x']], ['measure:export', ['C:\\Windows\\evil.csv']],
+    ['measure:report', ['C:\\Windows\\evil.html']], ['measure:report', [{lang:'he', actions:[], records:[{value:9000}]}]],
   ];
   for (const [name, args] of bad) assert.deepEqual(await w.call(name, ...args), INVALID, `${name} ${JSON.stringify(args).slice(0, 60)}`);
   assert.equal(w.calls.length, 0);
@@ -152,6 +154,19 @@ test('the actions use what the main process found, never details from the window
   await w.call('dev:enable', 'USB\\VID_1234\\5');
   assert.deepEqual(w.calls.at(-1), ['enableDevice', 'USB\\VID_1234\\5']);
   assert.equal((await w.call('hw:export', 'csv')).data, 'PRIME Z790-P WIFI.csv');
+});
+
+test('driver safety refusals propagate without recording an installation', async () => {
+  for (const error of ['driver restore point required', 'driver update terms required']) {
+    const w = world();
+    await w.scanned();
+    w.sys.installDrivers = async (ids) => { w.calls.push(['installDrivers', ids]); return { ok: false, error }; };
+    assert.deepEqual(await w.call('drv:install', [GUID1], 'all'), { ok: false, error });
+    assert.deepEqual(w.calls, [['installDrivers', [GUID1]]]);
+    assert.deepEqual(w.history, []);
+    // The renderer still supplies only an offered ID and progress key, not its own consent data.
+    assert.deepEqual(await w.call('drv:install', [GUID1], 'all', { accepted: true }), INVALID);
+  }
 });
 
 test('the GPU and BIOS checks use the hardware the main process scanned itself', async () => {
@@ -189,6 +204,14 @@ test('measurements are taken by the main process; the window only names the kind
   assert.equal(w.measured.length, 2);
   assert.equal((await w.call('measure:list')).data.records.length, 2);
   assert.equal((await w.call('measure:export')).data, 'C:\\dl\\Tune-measurements.csv');
+});
+
+test('customer report export is an ungated no-argument local action, not a scan', async () => {
+  const w = world({policy:'enforce'});
+  assert.deepEqual(await w.call('measure:report'), ok('C:\\dl\\Tune-report.html'));
+  assert.deepEqual(w.calls, [['exportCustomerReport']]);
+  assert.equal(w.measured.length,0);
+  assert.equal(w.history.length,0);
 });
 
 test('one measurement at a time', async () => {
@@ -252,7 +275,7 @@ test('entitlements are enforced in the main process: a direct request without a 
   assert.equal(w.calls.length, 0, 'nothing ran');
   assert.equal(w.history.length, 0, 'nothing was recorded');
   // never gated: scans, exports, history, restore points, settings, licensing itself
-  for (const name of ['hw:scan', 'junk:scan', 'history:get', 'restore:create', 'measure:list', 'measure:export', 'hw:export', 'settings:get', 'license:status', 'license:recover']) {
+  for (const name of ['hw:scan', 'junk:scan', 'history:get', 'restore:create', 'measure:list', 'measure:export', 'measure:report', 'hw:export', 'settings:get', 'license:status', 'license:recover']) {
     const args = name === 'hw:export' ? ['csv'] : [];
     const r = await w.call(name, ...args);
     assert.notEqual(r && r.error, 'not entitled', name);

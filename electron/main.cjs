@@ -118,6 +118,23 @@ function exportMeasurements() {
   return { ok: true, data: file };
 }
 
+// A deliberate click exports a static, identifier-free HTML report; no real-time scan, service,
+// network or renderer-provided path. A unique filename with exclusive creation never overwrites.
+function exportCustomerReport() {
+  try {
+    const settings = getSettings();
+    const generatedAt = new Date().toISOString();
+    const stamp = generatedAt.replace(/[:.]/g, '-');
+    const file = path.join(settings.saveDir, `Tune-report-${stamp}-${crypto.randomUUID().slice(0, 8)}.html`);
+    const h = readHistory();
+    const history = [...h, ...sys.operationHistoryView(h)];
+    const html = measurements().customerReport(history, { lang: settings.lang, generatedAt });
+    fs.writeFileSync(file, html, { encoding: 'utf8', flag: 'wx' });
+    try { shell.showItemInFolder(file); } catch { /* the file is already saved */ }
+    return { ok: true, data: file };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+}
+
 // ---------- licensing (licensing/: shipped defaults change nothing; see licensing/config.cjs) ----------
 
 // Created on first use, after the app is ready (safeStorage and net need it).
@@ -141,7 +158,7 @@ const pageUrl = process.env.VITE_DEV ? 'http://localhost:5175/' : pathToFileURL(
 // What the main process found itself; actions point at these by ID.
 const offers = createOffers();
 const channels = createChannels({
-  sys, offers, shell, progressTo, warmOr, serviceDir, exportHardware, exportMeasurements,
+  sys, offers, shell, progressTo, warmOr, serviceDir, exportHardware, exportMeasurements, exportCustomerReport,
   appVersion: () => app.getVersion(),
   updater: {
     check: () => (app.isPackaged ? autoUpdater.checkForUpdates().then(() => true).catch(() => false) : false),

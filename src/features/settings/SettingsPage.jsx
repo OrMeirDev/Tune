@@ -1,15 +1,25 @@
 // Settings.
+import { useState } from 'react';
 import { FolderOpen, Globe, RefreshCw, ShieldCheck } from 'lucide-react';
 import { DetailsDisclosure } from '../../components/DetailsDisclosure.jsx';
 import { playChime } from '../../components/ScanSuccess.jsx';
 import { ProgressPill } from '../../components/TaskProgress.jsx';
+import { api } from '../../api.js';
 import { useT } from '../../i18n.js';
 import { LicenseSection } from '../license/LicenseSection.jsx';
 
 export function SettingsPage({ version, status, onCheck, settings, onPickDir, onLang, onSound, service, serviceAttempt, onInstallService, onRemoveService, busy, prog }) {
   const t = useT();
+  const [pawnioLinkFailed, setPawnioLinkFailed] = useState(false);
+  const reviewPawnio = async () => {
+    setPawnioLinkFailed(false);
+    try {
+      const r = await api.openPawnioInfo();
+      if (r?.ok === false) setPawnioLinkFailed(true);
+    } catch { setPawnioLinkFailed(true); }
+  };
   const svcText = !service ? t('se.svc.checking')
-    : service.running ? `${t('se.svc.running')}${service.current ? '' : t('se.svc.outdated')} · ${service.pawnio ? t('se.svc.pawnOk', { v: service.pawnio }) : t('se.svc.pawnMissing')}`
+    : service.running ? `${t('se.svc.running')}${service.current ? '' : t('se.svc.outdated')} · ${typeof service.pawnio === 'string' && service.pawnio.trim() ? t('se.svc.pawnOk', { v: service.pawnio }) : service.pawnio === null ? t('se.svc.pawnMissing') : t('se.svc.pawnUnknown')}`
       : t(service.installed ? 'se.svc.stopped' : 'se.svc.none');
   const known = ['checking', 'none', 'available', 'downloading', 'ready', 'error', 'dev'];
   const msg = known.includes(status?.state) ? t(`se.upd.${status.state}`, { v: status.version, p: status.percent || 0 }) : t('se.upd.idle');
@@ -68,6 +78,17 @@ export function SettingsPage({ version, status, onCheck, settings, onPickDir, on
               {service?.installed && <button className="btn-ghost" onClick={onRemoveService} disabled={!!busy}>{t('se.remove')}</button>}
             </>)}
           </div>
+        </div>
+        <div className="setting">
+          <div>
+            <div className="setting-title">{t('se.pawnOptional')}</div>
+            <div className="row-meta">{t('se.pawnOptionalNote')}</div>
+            <DetailsDisclosure context={t('se.pawnOptional')}><p>{t('se.pawnReviewNote')}</p></DetailsDisclosure>
+            {pawnioLinkFailed && <div className="row-meta warn-text" role="status">{t('se.pawnReviewFailed')}</div>}
+          </div>
+          <button className="btn-ghost" disabled={!!busy} onClick={reviewPawnio}>
+            {t('se.pawnReview')}
+          </button>
         </div>
         <h2 className="settings-group-title">{t('lic.title')}</h2>
         <LicenseSection />

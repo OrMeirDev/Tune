@@ -69,7 +69,7 @@ export default function App() {
   const loadService = useCallback(async () => setService(await api.serviceStatus()), []);
   const {
     installDrivers, gpuInstall, biosDownload, enable, clean, toggle, apply, restorePoint, exportHw,
-    adminStart, adminStop, installService, removeService, setLang, measureRest, exportMeasurements,
+    adminStart, adminStop, installService, removeService, setLang, measureRest, exportMeasurements, exportCustomerReport,
   } = useCommands({ t, act, results, loadService, setServiceAttempt, setGuide, setAdminUntil, setSettings, onMeasured: () => setMeasured((n) => n + 1) });
   const pickProblem = (p) => { setProblem(p); setPage('diagnose'); };
 
@@ -143,7 +143,7 @@ export default function App() {
               onGuide={setSettingGuide} busy={lockWhile(stale('recs'))} prog={prog}
             />
           )}
-          {page === 'history' && <HistoryPage busy={busy} onRestorePoint={restorePoint} measured={measured} />}
+          {page === 'history' && <HistoryPage busy={busy} onRestorePoint={restorePoint} onExportReport={exportCustomerReport} measured={measured} />}
           {page === 'settings' && <SettingsPage version={version} status={appUpdate} settings={settings} onLang={setLang} onSound={async (on) => setSettings(await api.setSound(on))} service={service} serviceAttempt={serviceAttempt} onInstallService={installService} onRemoveService={removeService} busy={busy} prog={prog} onPickDir={async () => setSettings(await api.pickSaveDir())} onCheck={async () => { setAppUpdate({ state: 'checking' }); if (!(await api.checkAppUpdate())) setAppUpdate({ state: 'dev' }); }} />}
         </main>
         {guide && bios?.latest && <BiosGuide bios={bios} onClose={() => setGuide(false)} onDownload={biosDownload} busy={busy === 'bios'} prog={prog.bios} />}

@@ -55,6 +55,14 @@ test('an older service (6 or 7) never gets the change: Windows\' prompt (the adm
   }
 });
 
+// Service 11 lacks the fail-closed driver restore/terms checks; a new Tune must never send it drivers.
+test('a service at the previous driver safety version is not allowed to install drivers', async () => {
+  assert.equal(CURRENT, '12');
+  const { service, calls } = load(svc('11', { ok: true, data: 'unsafe old driver operation' }));
+  assert.deepEqual(await service.privileged({ op: 'drivers', ids: ['00000000-0000-0000-0000-000000000001'] }), { ok: true, data: 'via admin' });
+  assert.deepEqual(calls, [['service', 'version'], ['admin', 'drivers']]);
+});
+
 test('no service, or one whose version is missing or malformed: the admin session; the change never reaches it', async () => {
   const answers = [null, { ok: true, data: {} }, { ok: true, data: null }, { ok: true }, { ok: false, error: 'x' },
     { ok: true, data: { version: 'abc' } }, { ok: true, data: { version: '8.1' } }, { ok: true, data: { version: '' } },

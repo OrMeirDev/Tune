@@ -15,6 +15,8 @@ export const errText = (e, t) => ({
   'checksum mismatch': t('err.checksum'),
   'signature check failed': t('err.signature'),
   'results are out of date: scan again': t('err.stale'),
+  'driver restore point required': t('err.driverRestoreRequired'),
+  'driver update terms required': t('err.driverTermsRequired'),
   busy: t('err.busy'),
   'not entitled': t('err.notEntitled'),
   // the request reached the service or the helper, but no answer came: it may have run

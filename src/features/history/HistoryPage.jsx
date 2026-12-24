@@ -1,6 +1,6 @@
 // What Tune did, with what each change measurably did (plan PF02.3), and restore points.
 import { useEffect, useState } from 'react';
-import { RotateCcw, ShieldCheck, Undo2 } from 'lucide-react';
+import { Download, RotateCcw, ShieldCheck, Undo2 } from 'lucide-react';
 import { driverOutcome } from '../../domain/driver-outcome.mjs';
 import { api } from '../../api.js';
 import { useT } from '../../i18n.js';
@@ -8,7 +8,7 @@ import { fmtDate } from '../../presentation/format.jsx';
 import { ChangeEffect } from '../diagnose/BeforeAfter.jsx';
 import { describeChange } from './describeChange.js';
 
-export function HistoryPage({ busy, onRestorePoint, measured }) {
+export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) {
   const t = useT();
   const [items, setItems] = useState([]);
   const [effects, setEffects] = useState(new Map());
@@ -40,6 +40,12 @@ export function HistoryPage({ busy, onRestorePoint, measured }) {
           <button className="btn-ghost" onClick={() => api.openSystemRestore()}><Undo2 size={14} /> {t('hs.restoreRp')}</button>
         </div>
       </header>
+      <section className="panel">
+        <div className="panel-title"><span>{t('hs.reportTitle')}</span>
+          <button className="btn-ghost small" onClick={onExportReport} disabled={!!busy}><Download size={14} /> {t('hs.reportExport')}</button>
+        </div>
+        <p className="dmeta" style={{ padding: '0 16px 12px' }}>{t('hs.reportNote')}</p>
+      </section>
       <section className="panel">
         {items.length === 0 && <div className="center-msg">{t('hs.empty')}</div>}
         {items.map((h, i) => (

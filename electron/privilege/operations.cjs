@@ -39,23 +39,61 @@ public class TuneWuCallback : ITuneDownloadProgress, ITuneDownloadDone, ITuneIns
 }
 $cb = New-Object TuneWuCallback`;
 
-// Restore point first, then download and install the chosen Windows Update drivers.
-// Progress: restore → download % → install %. If Windows refuses the asynchronous calls, it
-// falls back to the plain ones (no percentages). Runs inside the admin session.
+// Windows Update driver installs require a verified recovery point. Unlike the manual restore
+// operation, this preflight does not enable System Protection on the user's behalf. Read the
+// list before and after with terminating errors: a failed read must never look like an empty list.
+// A new point must be created during this attempt and carry our description. A same-sequence
+// point is acceptable only as 'recent' if its timestamp is unchanged and less than 24 hours old.
+const DRIVER_RESTORE_PS = `
+$restore = 'unavailable'
+try {
+  $newest = { @(Get-ComputerRestorePoint -ErrorAction Stop) | Sort-Object SequenceNumber | Select-Object -Last 1 }
+  $before = & $newest
+  $beforeTime = $null
+  if ($before) {
+    if ([string]$before.SequenceNumber -notmatch '^[1-9][0-9]*$') { throw 'unverifiable restore metadata' }
+    $beforeTime = [Management.ManagementDateTimeConverter]::ToDateTime($before.CreationTime).ToUniversalTime()
+  }
+  $started = (Get-Date).ToUniversalTime()
+  if ($before -and $beforeTime -gt $started) { throw 'unverifiable restore metadata' }
+  Checkpoint-Computer -Description 'Tune - before driver update' -RestorePointType MODIFY_SETTINGS -WarningAction SilentlyContinue -ErrorAction Stop
+  $after = & $newest
+  if ($after -and ([string]$after.SequenceNumber -match '^[1-9][0-9]*$')) {
+    $time = [Management.ManagementDateTimeConverter]::ToDateTime($after.CreationTime).ToUniversalTime()
+    $now = (Get-Date).ToUniversalTime()
+    if ($now -ge $started -and $time -le $now -and $time -gt $now.AddHours(-24)) {
+      if (-not $before -or [long]$after.SequenceNumber -gt [long]$before.SequenceNumber) {
+        if ($before -and $time -le $beforeTime) { throw 'unverifiable restore metadata' }
+        if ($time -ge $started -and $after.Description -eq 'Tune - before driver update') { $restore = 'created' }
+      }
+      elseif ([long]$after.SequenceNumber -eq [long]$before.SequenceNumber -and $after.CreationTime -eq $before.CreationTime) { $restore = 'recent' }
+    }
+  }
+} catch { $restore = 'unavailable' }
+if ($restore -notin @('created', 'recent')) { throw 'driver restore point required' }`;
+
+// Inspect the selected Windows Update offers and their existing consent before attempting a
+// restore point, downloading, or installing. Tune never accepts third-party terms on behalf
+// of a user. Existing Windows Update acceptance is honored; unresolved terms stop the batch.
+// Progress: prepare → restore → download % → install %. Fall back to synchronous calls if needed.
 const DRIVERS_OP = `
 $ids = @($req.ids | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^[0-9a-fA-F-]{36}$' })
 if (-not $ids.Count) { throw 'no updates selected' }
-Report-Progress @{ phase = 'restore' }
-$restore = 'skipped'
-try {${restorePS('Tune - before driver update')}
-} catch { $restore = $_.Exception.Message }
 Report-Progress @{ phase = 'prepare' }
 $session = New-Object -ComObject Microsoft.Update.Session
 $s = $session.CreateUpdateSearcher(); $s.ServerSelection = 2
 $found = $s.Search("IsInstalled=0 and Type='Driver'")
 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
-foreach ($u in $found.Updates) { if ($ids -contains $u.Identity.UpdateID) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$coll.Add($u) } }
+foreach ($u in $found.Updates) {
+  if ($ids -contains $u.Identity.UpdateID) {
+    try { $accepted = $u.EulaAccepted } catch { throw 'driver update terms required' }
+    if (($accepted -isnot [bool]) -or (-not $accepted)) { throw 'driver update terms required' }
+    [void]$coll.Add($u)
+  }
+}
 if ($coll.Count -eq 0) { throw 'none of the selected updates are still offered' }
+Report-Progress @{ phase = 'restore' }
+${DRIVER_RESTORE_PS}
 $cb = $null
 try {${WU_CALLBACKS}
 } catch { $cb = $null }

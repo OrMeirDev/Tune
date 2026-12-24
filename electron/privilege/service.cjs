@@ -17,12 +17,6 @@ let operationStore = null;
 let recovering = null;
 const setOperationStore = store => { operationStore = store; };
 
-// The official, signed PawnIO installer, pinned to the exact file checked when this was written.
-const PAWNIO_SETUP = {
-  url: 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe',
-  sha256: '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032',
-};
-
 // ops.ps1 for the service: the request arrives as base64 JSON; progress and the result go to stdout.
 const serviceOpsScript = () => `param([string]$Request)
 ${PRELUDE}function Report-Progress($o) { [Console]::Out.WriteLine('PROGRESS ' + ($o | ConvertTo-Json -Compress)); [Console]::Out.Flush() }
@@ -189,8 +183,8 @@ function Test-ServiceAnswers([string]$version, [int]$seconds) {
 //    otherwise it is switched back to the previous version (or removed if there was none) and the
 //    new folder is deleted, so a failed update never leaves Tune without a working service;
 // 3. only then are older folders removed (the previous one is kept for one more update).
-// It also installs the official PawnIO driver (CPU sensors) if it isn't there yet (downloaded into
-// the protected folder and checked first).
+// Optional PawnIO is never downloaded or installed here, including installer and update paths.
+// Users may separately review the publisher's installer; existing installations are left alone.
 // A manifest names only plain file names, each with a SHA-256, and a whole-number version; a signed
 // build also names its signer's certificate thumbprint.
 const validManifest = (m) => !!m && /^\d+$/.test(String(m.version)) && !!m.files && typeof m.files === 'object'
@@ -275,22 +269,8 @@ foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory)) {
   Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }
 Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Name -ne 'PawnIO_setup.exe' } | Remove-Item -Force -ErrorAction SilentlyContinue
-# PawnIO (CPU sensors) comes after the service answers: a download or driver problem is reported in
-# the result, and never leaves the service itself stopped.
-$pawn = 'present'
-if (-not (Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PawnIO' -ErrorAction SilentlyContinue)) {
-  Report-Progress @{ phase = 'pawnio' }
-  $setup = Join-Path $root 'PawnIO_setup.exe'
-  try {
-    Invoke-WebRequest -UseBasicParsing '${PAWNIO_SETUP.url}' -OutFile $setup
-    if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne '${PAWNIO_SETUP.sha256}') { throw 'the PawnIO download does not match the official file' }
-    if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'Valid') { throw 'the PawnIO signature is not valid' }
-    $p = Start-Process -FilePath $setup -ArgumentList '-install', '-silent' -Wait -PassThru
-    $pawn = switch ($p.ExitCode) { 0 { 'installed' } 3010 { 'reboot' } default { "failed ($($p.ExitCode))" } }
-  } catch { $pawn = "failed: $($_.Exception.Message)" }
-  Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
-}
-$result = @{ service = 'running'; version = ${psString(manifest.version)}; pawnio = $pawn }`;
+# Do not install or alter the optional third-party driver as part of service setup.
+$result = @{ service = 'running'; version = ${psString(manifest.version)}; pawnio = 'notRequested' }`;
 }
 
 // Removes the service and its folder, and says so when it couldn't (the uninstaller reports that).

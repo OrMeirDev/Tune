@@ -46,10 +46,9 @@ export function useCommands({ t, act, results, loadService, setServiceAttempt, s
   // then. Whatever happens, the status is read again from the main process, which says whether the
   // new service is running and is this version; a cancelled or failed attempt is kept for Settings.
   const installService = async () => {
-    const r = await act('service', () => api.installService(), (d) => {
+    const r = await act('service', () => api.installService(), () => {
       loadPerf();
-      const pawn = { installed: t('msg.pawnInstalled'), present: '', reboot: t('msg.pawnReboot') }[d.pawnio] ?? t('msg.pawnFailed', { e: d.pawnio });
-      return t('msg.svcInstalled') + pawn;
+      return t('msg.svcInstalled') + t('msg.pawnNotRequested');
     }, { admin: true });
     setServiceAttempt(r?.ok ? null : { error: r?.error || 'failed' });
     await loadService();
@@ -65,6 +64,7 @@ export function useCommands({ t, act, results, loadService, setServiceAttempt, s
     return t(load?.conditions?.loadBand === 'busy' ? 'msg.measuredBusy' : 'msg.measured');
   });
   const exportMeasurements = () => act('exportMeasurements', () => api.measureExport(), (file) => t('msg.saved', { file }));
+  const exportCustomerReport = () => act('exportCustomerReport', () => api.customerReportExport(), (file) => t('msg.saved', { file }));
 
-  return { installDrivers, gpuInstall, biosDownload, enable, clean, toggle, apply, restorePoint, exportHw, adminStart, adminStop, installService, removeService, setLang, measureRest, exportMeasurements };
+  return { installDrivers, gpuInstall, biosDownload, enable, clean, toggle, apply, restorePoint, exportHw, adminStart, adminStop, installService, removeService, setLang, measureRest, exportMeasurements, exportCustomerReport };
 }

@@ -167,6 +167,7 @@ function createChannels(d) {
     },
     'measure:list': { args: [], run: () => ({ ok: true, data: d.measurements.view(d.history.view ? d.history.view() : d.history.read()) }) },
     'measure:export': { args: [], run: () => d.exportMeasurements() },
+    'measure:report': { args: [], run: () => d.exportCustomerReport() },
 
     'perf:get': { args: [], run: () => sys.performance() },
     'perf:sensors': { args: [], run: () => sys.sensors() },
@@ -197,6 +198,9 @@ function createChannels(d) {
     // only https pages, without credentials in the address
     'link:open': { args: [match(/^https:\/\/[^\s@/]+(\/[^\s]*)?$/, 2048)], run: (url) => d.shell.openExternal(url) },
 
+    // Optional hardware driver: a separate user action opens publisher information only.
+    // No path, executable, download, consent flag or privileged operation is accepted.
+    'service:pawnio-info': { args: [], run: () => d.shell.openExternal('https://github.com/namazso/PawnIO.Setup/releases') },
     'service:status': { args: [], run: async () => (await serviceView()).s },
     // "Later" on the notice: not shown again for this pair of versions; the Settings reminder stays
     'service:later': {
