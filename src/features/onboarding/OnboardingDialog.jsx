@@ -1,13 +1,15 @@
-// First-run onboarding: language, whose PC this is, and explicit privacy consent.
-// Local-first and honest about it: preferences are stored only on this PC, this
-// version has no account or sharing connection, and nothing is uploaded. Closing
-// the dialog (Not now, Escape, backdrop) saves nothing and asks again next launch;
-// only Confirm or "Use without an account" records a decision, through the main
-// process (settings:setOnboarding), which re-normalizes everything it stores.
+// Onboarding (fresh install and upgrade alike): language, whose PC this is, and
+// explicit privacy consent. Local-first and honest about it: preferences are
+// stored only on this PC, this version has no account or sharing connection, and
+// nothing is uploaded. Non-blocking: "Skip for now / Continue locally" is always
+// visible; Skip, Escape and backdrop record a deferral at the current policy
+// version with all sharing off (skip is never consent) and do not re-ask until
+// the policy version changes. Confirm records the explicit choices. Decisions go
+// through the main process (settings:setOnboarding), which re-normalizes them.
 import { useState } from 'react';
 import { Check, ShieldCheck } from 'lucide-react';
 import { DialogFrame } from '../../components/DialogFrame.jsx';
-import { normalizeOnboarding } from '../../domain/onboarding.mjs';
+import { needsOnboardingPrompt, normalizeOnboarding } from '../../domain/onboarding.mjs';
 import { useT } from '../../i18n.js';
 import { ConsentToggles } from './ConsentToggles.jsx';
 
@@ -32,9 +34,13 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
       setBusy(false);
     }
   };
+  // Dismissing a due prompt is a deferral, recorded as such. Dismissing a
+  // voluntary re-run (already decided at this version) changes nothing, so it
+  // can never wipe a completed consent back to deferred.
+  const dismiss = () => (needsOnboardingPrompt(initial) ? decide('skip') : onClose());
 
   return (
-    <DialogFrame onClose={onClose} labelledBy="ob-title" className="onboarding">
+    <DialogFrame onClose={dismiss} labelledBy="ob-title" className="onboarding">
       <div className="modal-head">
         <div>
           <h2 id="ob-title">{t('ob.title')}</h2>
@@ -104,15 +110,12 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
       )}
 
       <div className="modal-actions ob-actions">
-        <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>{t('ob.cancel')}</button>
+        <button type="button" className="btn-ghost" onClick={dismiss} disabled={busy}>{t('ob.skip')}</button>
         {step > 0 && <button type="button" className="btn-ghost" onClick={() => setStep(step - 1)} disabled={busy}>{t('ob.back')}</button>}
         <span className="ob-actions-spacer" />
         {step < 2 && <button type="button" className="btn-primary" onClick={() => setStep(step + 1)} disabled={busy}>{t('ob.next')}</button>}
         {step === 2 && (
-          <>
-            <button type="button" className="btn-ghost" onClick={() => decide('skip')} disabled={busy}>{t('ob.skip')}</button>
-            <button type="button" className="btn-primary" onClick={() => decide('confirm')} disabled={busy}>{t('ob.confirm')}</button>
-          </>
+          <button type="button" className="btn-primary" onClick={() => decide('confirm')} disabled={busy}>{t('ob.confirm')}</button>
         )}
       </div>
       <p className="row-meta ob-cancel-note">{t('ob.cancelNote')}</p>

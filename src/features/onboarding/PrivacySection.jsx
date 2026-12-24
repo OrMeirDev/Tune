@@ -30,7 +30,8 @@ export function PrivacySection({ settings, onDecision, onRerun }) {
         <div>
           <div className="row-meta">{t('ob.settingsNote')}</div>
           <div className="row-meta" role="status">
-            {t(state.completed ? 'ob.settingsStatusDone' : 'ob.settingsStatusPending')}
+            {t(state.status === 'completed' ? 'ob.settingsStatusDone'
+              : state.status === 'deferred' ? 'ob.settingsStatusDeferred' : 'ob.settingsStatusPending')}
             {saved ? ` ${t('ob.saved')}` : ''}
           </div>
         </div>

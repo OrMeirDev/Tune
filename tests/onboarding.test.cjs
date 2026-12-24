@@ -18,7 +18,7 @@ async function both() {
 
 test('consent defaults to all off and onboarding starts incomplete', async () => {
   for (const d of await both()) {
-    assert.deepEqual(d.defaultOnboarding(), { completed: false, ownership: null, consent: ALL_OFF });
+    assert.deepEqual(d.defaultOnboarding(), { status: null, policyVersion: 0, completed: false, ownership: null, consent: ALL_OFF });
     assert.deepEqual(d.normalizeOnboarding(undefined), d.defaultOnboarding());
     assert.deepEqual(d.normalizeOnboarding(null), d.defaultOnboarding());
   }
@@ -31,7 +31,7 @@ test('explicit opt-in persists exactly the chosen shape', async () => {
       consent: { scanSummaries: true, deviceName: false, hardwareList: true, analytics: false },
     });
     assert.deepEqual(next, {
-      completed: true, ownership: 'mine',
+      status: 'completed', policyVersion: d.POLICY_VERSION, completed: true, ownership: 'mine',
       consent: { scanSummaries: true, deviceName: false, hardwareList: true, analytics: false },
     });
     // and it round-trips through normalization unchanged (the stored shape)
@@ -52,14 +52,18 @@ test('cancel persists no consent and does not complete onboarding', async () => 
   }
 });
 
-test('use without an account completes with all sharing off', async () => {
+test('skip defers with all sharing off; skipping is never consent', async () => {
   for (const d of await both()) {
     assert.deepEqual(
       d.applyOnboardingDecision(d.defaultOnboarding(), { action: 'skip', ownership: 'mine', consent: ALL_ON }),
-      { completed: true, ownership: 'mine', consent: ALL_OFF });
+      { status: 'deferred', policyVersion: d.POLICY_VERSION, completed: false, ownership: 'mine', consent: ALL_OFF });
     assert.deepEqual(
       d.applyOnboardingDecision(d.defaultOnboarding(), { action: 'skip' }),
-      { completed: true, ownership: null, consent: ALL_OFF });
+      { status: 'deferred', policyVersion: d.POLICY_VERSION, completed: false, ownership: null, consent: ALL_OFF });
+    // a stored deferral claiming consent normalizes back to all-off
+    assert.deepEqual(
+      d.normalizeOnboarding({ status: 'deferred', policyVersion: 1, ownership: 'mine', consent: ALL_ON }).consent,
+      ALL_OFF);
   }
 });
 
@@ -67,12 +71,12 @@ test('a customer device forces sharing off, in decisions and in stored values', 
   for (const d of await both()) {
     assert.deepEqual(
       d.applyOnboardingDecision(d.defaultOnboarding(), { action: 'confirm', ownership: 'customer', consent: ALL_ON }),
-      { completed: true, ownership: 'customer', consent: ALL_OFF });
+      { status: 'completed', policyVersion: d.POLICY_VERSION, completed: true, ownership: 'customer', consent: ALL_OFF });
     assert.deepEqual(
-      d.normalizeOnboarding({ completed: true, ownership: 'customer', consent: ALL_ON }),
-      { completed: true, ownership: 'customer', consent: ALL_OFF });
+      d.normalizeOnboarding({ status: 'completed', policyVersion: 1, completed: true, ownership: 'customer', consent: ALL_ON }),
+      { status: 'completed', policyVersion: 1, completed: true, ownership: 'customer', consent: ALL_OFF });
     // switching back to "mine" in Settings does not resurrect old consent
-    const customer = { completed: true, ownership: 'customer', consent: ALL_OFF };
+    const customer = { status: 'completed', policyVersion: 1, completed: true, ownership: 'customer', consent: ALL_OFF };
     assert.deepEqual(
       d.applyOnboardingDecision(customer, { action: 'update', ownership: 'mine', consent: customer.consent }).consent,
       ALL_OFF);
@@ -89,26 +93,32 @@ test('normalize rejects garbage, unknown keys and non-boolean consent', async ()
         completed: 'yes', ownership: 'mine', admin: true,
         consent: { scanSummaries: 'true', deviceName: 1, hardwareList: true, analytics: null, extra: true },
       }),
-      { completed: false, ownership: 'mine', consent: { ...ALL_OFF, hardwareList: true } });
+      { status: null, policyVersion: 0, completed: false, ownership: 'mine', consent: { ...ALL_OFF, hardwareList: true } });
     assert.deepEqual(
       d.normalizeOnboarding({ completed: true, ownership: 'root', consent: ALL_ON }),
-      { completed: true, ownership: null, consent: ALL_ON });
+      { status: 'completed', policyVersion: 0, completed: true, ownership: null, consent: ALL_ON });
+    // bogus status/version never silence the prompt
+    for (const bad of [{ status: 'done', policyVersion: 1 }, { status: 'deferred', policyVersion: '1' },
+      { status: 'deferred', policyVersion: -1 }, { status: 'deferred', policyVersion: 1.5 }]) {
+      assert.equal(d.needsOnboardingPrompt(bad), true, JSON.stringify(bad));
+    }
   }
 });
 
 test('reset returns to first-run defaults; update from Settings is reversible', async () => {
   for (const d of await both()) {
-    const done = { completed: true, ownership: 'mine', consent: ALL_ON };
+    const done = { status: 'completed', policyVersion: 1, completed: true, ownership: 'mine', consent: ALL_ON };
     assert.deepEqual(d.applyOnboardingDecision(done, { action: 'reset' }), d.defaultOnboarding());
     const off = d.applyOnboardingDecision(done, { action: 'update', ownership: 'mine', consent: ALL_OFF });
-    assert.deepEqual(off, { completed: true, ownership: 'mine', consent: ALL_OFF });
+    assert.deepEqual(off, { status: 'completed', policyVersion: 1, completed: true, ownership: 'mine', consent: ALL_OFF });
     assert.deepEqual(d.applyOnboardingDecision(off, { action: 'update', ownership: 'mine', consent: ALL_ON }), done);
   }
 });
 
 test('renderer and main-process domain copies agree on every case', async () => {
   const [a, b] = await both();
-  const inputs = [null, {}, { completed: true, ownership: 'customer', consent: ALL_ON },
+  const inputs = [null, {}, { status: 'completed', policyVersion: 1, ownership: 'customer', consent: ALL_ON },
+    { status: 'deferred', policyVersion: 1, ownership: 'mine', consent: ALL_ON },
     { completed: 1, ownership: 'mine', consent: { analytics: true, junk: 1 } }];
   for (const input of inputs) assert.deepEqual(a.normalizeOnboarding(input), b.normalizeOnboarding(input));
   const decisions = [{ action: 'confirm', ownership: 'mine', consent: ALL_ON },
@@ -119,6 +129,8 @@ test('renderer and main-process domain copies agree on every case', async () => 
       b.applyOnboardingDecision(b.defaultOnboarding(), decision));
   }
   assert.deepEqual(a.CONSENT_KEYS, b.CONSENT_KEYS);
+  assert.equal(a.POLICY_VERSION, b.POLICY_VERSION);
+  for (const input of inputs) assert.equal(a.needsOnboardingPrompt(input), b.needsOnboardingPrompt(input));
 });
 
 // The channel, through the real table and guard, with a fake settings store that
@@ -156,7 +168,7 @@ function world() {
 test('IPC: a valid decision persists locally and preserves existing settings fields', async () => {
   const w = world();
   const r = await w.call('settings:setOnboarding', 'confirm', 'mine', true, false, false, false);
-  assert.deepEqual(r.onboarding, { completed: true, ownership: 'mine', consent: { ...ALL_OFF, scanSummaries: true } });
+  assert.deepEqual(r.onboarding, { status: 'completed', policyVersion: main.POLICY_VERSION, completed: true, ownership: 'mine', consent: { ...ALL_OFF, scanSummaries: true } });
   // regression: nothing else in settings moved
   assert.equal(r.lang, 'he');
   assert.equal(r.sound, false);
@@ -164,10 +176,10 @@ test('IPC: a valid decision persists locally and preserves existing settings fie
   assert.equal(r.saveDir, 'C:\\dl');
   // customer device through the channel still forces sharing off in the main process
   const r2 = await w.call('settings:setOnboarding', 'update', 'customer', true, true, true, true);
-  assert.deepEqual(r2.onboarding, { completed: true, ownership: 'customer', consent: ALL_OFF });
+  assert.deepEqual(r2.onboarding, { status: 'completed', policyVersion: main.POLICY_VERSION, completed: true, ownership: 'customer', consent: ALL_OFF });
   // skip and reset round-trip
   assert.deepEqual((await w.call('settings:setOnboarding', 'skip', 'none', true, true, true, true)).onboarding,
-    { completed: true, ownership: 'customer', consent: ALL_OFF });
+    { status: 'deferred', policyVersion: main.POLICY_VERSION, completed: false, ownership: 'customer', consent: ALL_OFF });
   assert.deepEqual((await w.call('settings:setOnboarding', 'reset', 'none', false, false, false, false)).onboarding,
     main.defaultOnboarding());
 });
@@ -198,6 +210,65 @@ test('offline/default privacy: no account or network is needed to decide or read
   assert.deepEqual((await w.call('settings:get')).onboarding, main.defaultOnboarding());
 });
 
+
+test('fresh install and upgrade without stored state are both prompted once', async () => {
+  for (const d of await both()) {
+    // fresh install: nothing stored
+    assert.equal(d.needsOnboardingPrompt(undefined), true);
+    assert.equal(d.needsOnboardingPrompt(d.defaultOnboarding()), true);
+    // upgrade: existing settings.json has other fields but no onboarding key,
+    // so the read-back state is the default and the prompt is due, all-off
+    const upgraded = d.normalizeOnboarding(undefined);
+    assert.equal(d.needsOnboardingPrompt(upgraded), true);
+    assert.deepEqual(upgraded.consent, ALL_OFF);
+  }
+});
+
+test('completed or deferred at the current version never re-prompts; a version bump does', async () => {
+  for (const d of await both()) {
+    const done = d.applyOnboardingDecision(d.defaultOnboarding(),
+      { action: 'confirm', ownership: 'mine', consent: ALL_OFF });
+    const deferred = d.applyOnboardingDecision(d.defaultOnboarding(), { action: 'skip' });
+    for (const state of [done, deferred]) {
+      assert.equal(d.needsOnboardingPrompt(state), false);
+      // restart: the persisted shape round-trips and still does not prompt
+      const restarted = d.normalizeOnboarding(JSON.parse(JSON.stringify(state)));
+      assert.deepEqual(restarted, state);
+      assert.equal(d.needsOnboardingPrompt(restarted), false);
+      // material policy change: exactly one more prompt
+      assert.equal(d.needsOnboardingPrompt(restarted, d.POLICY_VERSION + 1), true);
+    }
+    // reset clears to absent, so it prompts next launch (documented behaviour)
+    const reset = d.applyOnboardingDecision(done, { action: 'reset' });
+    assert.deepEqual(reset, d.defaultOnboarding());
+    assert.equal(d.needsOnboardingPrompt(reset), true);
+  }
+});
+
+test('IPC upgrade: existing settings are preserved and the prompt is due once', async () => {
+  const w = world(); // stored settings predate onboarding (no onboarding key)
+  const before = await w.call('settings:get');
+  assert.equal(main.needsOnboardingPrompt(before.onboarding), true);
+  assert.deepEqual(before.onboarding.consent, ALL_OFF);
+  // Skip for now / Continue locally: deferral recorded, nothing else moves
+  const r = await w.call('settings:setOnboarding', 'skip', 'none', true, true, true, true);
+  assert.deepEqual(r.onboarding, {
+    status: 'deferred', policyVersion: main.POLICY_VERSION, completed: false,
+    ownership: null, consent: ALL_OFF,
+  });
+  assert.equal(r.lang, 'he');
+  assert.equal(r.sound, false);
+  assert.equal(r.serviceLater, '3>6');
+  assert.equal(r.saveDir, 'C:\\dl');
+  // restart read-back: no re-prompt at the same version
+  const after = await w.call('settings:get');
+  assert.equal(main.needsOnboardingPrompt(after.onboarding), false);
+  // reversal from Settings: an explicit update completes with chosen consent
+  const rev = await w.call('settings:setOnboarding', 'update', 'mine', true, false, false, false);
+  assert.equal(rev.onboarding.status, 'completed');
+  assert.deepEqual(rev.onboarding.consent, { ...ALL_OFF, scanSummaries: true });
+});
+
 test('every onboarding string exists in English and Hebrew (RTL parity)', async () => {
   const { STRINGS } = await import('../src/i18n.js');
   const enKeys = Object.keys(STRINGS.en).filter((k) => k.startsWith('ob.'));
@@ -214,4 +285,9 @@ test('every onboarding string exists in English and Hebrew (RTL parity)', async 
   // the honesty copy is present in both languages: stored locally, nothing uploaded
   assert.match(STRINGS.en['ob.privacyNote'], /only on this PC/);
   assert.match(STRINGS.en['ob.privacyNote'], /nothing is uploaded/);
+  // skip is equally explicit in both languages and never reads as consent
+  assert.match(STRINGS.en['ob.skip'], /Skip for now/);
+  assert.match(STRINGS.en['ob.skip'], /Continue locally/);
+  assert.ok(STRINGS.he['ob.skip'].length > 0);
+  assert.ok(STRINGS.he['ob.settingsStatusDeferred'].length > 0);
 });

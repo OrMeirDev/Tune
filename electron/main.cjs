@@ -38,18 +38,17 @@ const measurements = () => (measureStore ||= createMeasureStore({ file: path.joi
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function getSettings() {
   let s = {};
-  let existed = true;
-  try { s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { existed = fs.existsSync(settingsFile()); /* first run, or unreadable */ }
+  try { s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* first run, or unreadable */ }
   if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
   // English unless the user picked Hebrew in Settings.
   // serviceLater: the pair of service versions "Later" was chosen for (the outdated-service notice)
   const serviceLater = typeof s.serviceLater === 'string' && /^(\d{1,6}|unknown)>\d{1,6}$/.test(s.serviceLater) ? s.serviceLater : null;
-  // Onboarding/privacy consent (domain/onboarding.cjs): sharing defaults to off. A settings
-  // file from before onboarding existed counts as completed, so existing users are not
-  // interrupted; they can review or re-run it from Settings. Only a truly first run
-  // (no settings file yet) starts incomplete.
-  const onboarding = 'onboarding' in s ? normalizeOnboarding(s.onboarding)
-    : { ...normalizeOnboarding(null), completed: existed };
+  // Onboarding/privacy consent (domain/onboarding.cjs): sharing defaults to off.
+  // Fresh installs and existing users upgrading (settings file without onboarding
+  // state) are both asked once, non-blocking, with Skip/Continue locally; the
+  // versioned status/policyVersion in the stored state decides re-prompts, and
+  // every other existing setting is preserved untouched.
+  const onboarding = normalizeOnboarding(s.onboarding);
   return { saveDir: s.saveDir && fs.existsSync(s.saveDir) ? s.saveDir : app.getPath('downloads'), lang: s.lang === 'he' ? 'he' : 'en', sound: s.sound !== false, serviceLater, onboarding };
 }
 // One explicit onboarding/privacy decision from the window (enum + booleans only, checked in

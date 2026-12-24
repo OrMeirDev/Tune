@@ -26,6 +26,7 @@ import { ServiceUpdateNotice } from './features/settings/ServiceUpdateNotice.jsx
 import { SettingsPage } from './features/settings/SettingsPage.jsx';
 import { StartupPage } from './features/startup/StartupPage.jsx';
 import { UpdatesPage } from './features/updates/UpdatesPage.jsx';
+import { needsOnboardingPrompt } from './domain/onboarding.mjs';
 import { scanVerdict } from './domain/scan-verdict.mjs';
 import { LangContext, makeT } from './i18n.js';
 
@@ -43,8 +44,9 @@ export default function App() {
   const [guide, setGuide] = useState(false);
   const [settingGuide, setSettingGuide] = useState(null);
   const [settings, setSettings] = useState(null);
-  // First-run onboarding: opened once settings load incomplete; closing it saves
-  // nothing and it returns next launch. Re-runnable from Settings at any time.
+  // Onboarding: opened once when settings load with no decision at the current
+  // policy version (fresh install or upgrade). Non-blocking; Skip/Continue
+  // locally records a deferral (never consent). Re-runnable from Settings.
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   // the problem picked on the "fix a problem" page (or from the overview's shortcuts)
@@ -90,7 +92,7 @@ export default function App() {
   useEffect(() => {
     if (!settings || onboardingAutoChecked.current) return;
     onboardingAutoChecked.current = true;
-    if (!settings.onboarding?.completed && !onboardingDismissed) setOnboardingOpen(true);
+    if (needsOnboardingPrompt(settings.onboarding) && !onboardingDismissed) setOnboardingOpen(true);
   }, [settings, onboardingDismissed]);
 
   useEffect(() => {

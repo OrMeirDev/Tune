@@ -7,15 +7,25 @@
 // talks to a network or an account, and a customer device can never carry sharing
 // consent. Stored values are untrusted (settings.json can be edited or damaged), so
 // normalizing drops unknown keys and treats anything but boolean true as off.
+//
+// Versioned prompt state: { status, policyVersion }. Fresh installs AND existing
+// users upgrading from a version without onboarding (no stored state) are asked
+// once. 'completed' (explicit confirm/update) and 'deferred' (Skip for now /
+// Continue locally, Escape, backdrop) both silence the prompt at that
+// policyVersion; it returns only when POLICY_VERSION increases for a material
+// privacy change. Skipping is never consent: a deferral stores all sharing off.
 
 const CONSENT_KEYS = ['scanSummaries', 'deviceName', 'hardwareList', 'analytics'];
 const OWNERSHIPS = ['mine', 'customer'];
 const ACTIONS = ['confirm', 'skip', 'update', 'reset'];
+const STATUSES = ['completed', 'deferred'];
+// Bump only for a material privacy-policy change; that re-prompts everyone once.
+const POLICY_VERSION = 1;
 
 const noConsent = () => Object.fromEntries(CONSENT_KEYS.map((k) => [k, false]));
 
 function defaultOnboarding() {
-  return { completed: false, ownership: null, consent: noConsent() };
+  return { status: null, policyVersion: 0, completed: false, ownership: null, consent: noConsent() };
 }
 
 function normalizeConsent(value, ownership) {
@@ -28,33 +38,58 @@ function normalizeConsent(value, ownership) {
 function normalizeOnboarding(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaultOnboarding();
   const ownership = OWNERSHIPS.includes(value.ownership) ? value.ownership : null;
+  // Legacy shape (pre-versioning) carried only `completed`; honour it as a status
+  // but with policyVersion 0, so the versioned prompt still runs once.
+  const status = STATUSES.includes(value.status) ? value.status
+    : value.completed === true ? 'completed' : null;
+  const policyVersion = Number.isInteger(value.policyVersion) && value.policyVersion >= 0
+    ? value.policyVersion : 0;
   return {
-    completed: value.completed === true,
+    status,
+    policyVersion,
+    completed: status === 'completed',
+    // A deferral is never consent, whatever a damaged/edited file claims.
     ownership,
-    consent: normalizeConsent(value.consent, ownership),
+    consent: status === 'deferred' ? noConsent() : normalizeConsent(value.consent, ownership),
   };
 }
 
-// One explicit decision. 'confirm' needs a valid ownership; 'skip' (use without an
-// account) completes with all sharing off; 'update' is a later change from Settings
-// and also completes; 'reset' returns to first-run defaults so onboarding runs again.
-// Anything unrecognized changes nothing: cancelling, or a malformed decision, must
-// never persist partial consent.
+// Ask when there is no decision yet (fresh install or upgrade without stored
+// state), or when the stored decision predates the current policy version.
+function needsOnboardingPrompt(value, currentVersion = POLICY_VERSION) {
+  const state = normalizeOnboarding(value);
+  return state.status === null || state.policyVersion < currentVersion;
+}
+
+// One explicit decision. 'confirm' needs a valid ownership and completes at the
+// current policy version; 'skip' defers at the current version with all sharing
+// off (never consent); 'update' is a later change from Settings and completes;
+// 'reset' clears to absent so onboarding prompts again next launch. Anything
+// unrecognized changes nothing: a malformed decision must never persist
+// partial consent.
 function applyOnboardingDecision(current, decision) {
   const before = normalizeOnboarding(current);
   if (!decision || typeof decision !== 'object' || !ACTIONS.includes(decision.action)) return before;
   if (decision.action === 'reset') return defaultOnboarding();
   const ownership = OWNERSHIPS.includes(decision.ownership) ? decision.ownership : null;
   if (decision.action === 'skip') {
-    return { completed: true, ownership: ownership ?? before.ownership, consent: noConsent() };
+    return {
+      status: 'deferred', policyVersion: POLICY_VERSION, completed: false,
+      ownership: ownership ?? before.ownership, consent: noConsent(),
+    };
   }
   if (!ownership) return before;
-  return { completed: true, ownership, consent: normalizeConsent(decision.consent, ownership) };
+  return {
+    status: 'completed', policyVersion: POLICY_VERSION, completed: true,
+    ownership, consent: normalizeConsent(decision.consent, ownership),
+  };
 }
 
-// Closing the dialog without confirming: the stored state, unchanged.
+// Closing without a decision at the domain level: the stored state, unchanged.
+// (The dialog turns Skip/Escape/backdrop into an explicit 'skip' decision when
+// a prompt is due, so a deferral is recorded and the prompt does not nag.)
 function cancelOnboarding(current) {
   return normalizeOnboarding(current);
 }
 
-module.exports = { CONSENT_KEYS, OWNERSHIPS, ACTIONS, defaultOnboarding, normalizeOnboarding, applyOnboardingDecision, cancelOnboarding };
+module.exports = { CONSENT_KEYS, OWNERSHIPS, ACTIONS, STATUSES, POLICY_VERSION, defaultOnboarding, normalizeOnboarding, needsOnboardingPrompt, applyOnboardingDecision, cancelOnboarding };
