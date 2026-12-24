@@ -51,6 +51,40 @@ run.guard(async () => {
   const d = screen.getAllDisplays().find((x) => x.id !== screen.getPrimaryDisplay().id); if (d) win.setPosition(d.workArea.x + 40, d.workArea.y + 40);
   win.show(); win.focus();
   while (!(await js(`document.querySelectorAll('.nav-item').length`))) await wait(50);
+  const { waitForOnboarding, dismissInitialOnboarding, until } = require('./onboarding-fixture.cjs');
+  run.need('fresh profile opens the onboarding prompt', await waitForOnboarding(win));
+  check('onboarding is a single modal with focus inside', await until(win, `document.querySelectorAll('.modal').length===1 && document.querySelector('.modal.onboarding')?.contains(document.activeElement)`, v=>v===true));
+  await js(`document.querySelector('.modal.onboarding .segmented button:last-child').click()`);
+  await until(win, "document.documentElement.dir==='rtl' && !document.querySelector('[data-onboarding-next]').disabled", v => v === true);
+  await js(`document.querySelector('[data-onboarding-next]').click()`);
+  await until(win, "document.querySelectorAll('.onboarding input[type=radio]').length", v=>v===2);
+  check('Hebrew ownership starts with no inferred selection and cannot advance', await js(`!document.querySelector('.onboarding input:checked') && document.querySelector('[data-onboarding-next]').disabled`));
+  await js(`document.querySelector('.onboarding input[value=mine]').focus()`);
+  win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'}); win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
+  await until(win, "document.querySelector('.onboarding input[value=mine]').checked", v=>v===true);
+  await js(`document.querySelector('[data-onboarding-next]').click()`);
+  await until(win, "document.querySelectorAll('.onboarding [role=switch]').length", v=>v===4);
+  check('explicit mine selection starts with all sharing off', await js(`[...document.querySelectorAll('.onboarding [role=switch]')].every(x=>!x.disabled && x.getAttribute('aria-checked')==='false')`));
+  await js(`document.querySelector('.onboarding [role=switch]').click()`);
+  await js(`document.querySelector('.ob-actions .btn-ghost:nth-child(2)').click()`);
+  await until(win, "!!document.querySelector('.onboarding input[value=customer]')", v=>v===true);
+  await js(`document.querySelector('.onboarding input[value=customer]').click()`);
+  await js(`document.querySelector('[data-onboarding-next]').click()`);
+  check('customer device forces all sharing switches off', await until(win, "Array.from(document.querySelectorAll('.onboarding [role=switch]')).map(x=>[x.disabled,x.getAttribute('aria-checked')])", v=>Array.isArray(v)&&v.length===4&&v.every(x=>x[0]&&x[1]==='false')).then(()=>true));
+  await js(`document.querySelector('.ob-actions .btn-ghost:nth-child(2)').click()`);
+  await until(win, "!!document.querySelector('.onboarding input[value=mine]')", v=>v===true);
+  await js(`document.querySelector('.onboarding input[value=mine]').click()`);
+  await js(`document.querySelector('[data-onboarding-next]').click()`);
+  check('returning from customer to mine never revives earlier sharing', await until(win, "Array.from(document.querySelectorAll('.onboarding [role=switch]')).map(x=>[x.disabled,x.getAttribute('aria-checked')])", v=>Array.isArray(v)&&v.length===4&&v.every(x=>!x[0]&&x[1]==='false')).then(()=>true));
+  // Restore the initial English setting without approving any sharing.
+  await js(`document.querySelector('.ob-actions .btn-ghost:nth-child(2)').click()`);
+  await until(win, "!!document.querySelector('.onboarding input[value=customer]')", v=>v===true);
+  await js(`document.querySelector('.ob-actions .btn-ghost:nth-child(2)').click()`);
+  await until(win, "!!document.querySelector('.onboarding .segmented button')", v=>v===true);
+  await js(`document.querySelector('.onboarding .segmented button:first-child').click()`);
+  await until(win, "document.documentElement.dir==='ltr' && !document.querySelector('[data-onboarding-skip]').disabled", v=>v===true);
+  run.need('skip persists no explicit ownership or consent', await dismissInitialOnboarding(win));
+
   for (let i = 0; i < 180 && (await js(`!!document.querySelector('.dot-off')`)); i++) await wait(1000);
   const n = await js(`document.querySelectorAll('.nav-item').length`);
   for (let i = 0; i < n; i++) {

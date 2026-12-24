@@ -88,6 +88,7 @@ app.whenReady().then(async () => {
   const shot = async (name) => { win.webContents.invalidate(); await wait(300); fs.writeFileSync(path.join(out, name), (await win.webContents.capturePage()).toPNG()); };
   const nav = (id) => js(`[...document.querySelectorAll('.nav-item')][${JSON.stringify(id)}]?.click()`);
   // Wait for the first full scan to finish (sidebar stops saying "scanning").
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   for (let i = 0; i < 150 && await js(`!!document.querySelector('.dot-off')`); i++) await wait(1000);
   console.log('SCAN DONE');
   for (const lang of ['he', 'en']) {

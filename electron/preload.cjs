@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('tune', {
   pickSaveDir: call('settings:pickDir'),
   setLanguage: call('settings:setLang'),
   setSound: call('settings:setSound'),
+  setOnboarding: call('settings:setOnboarding'),
   onProgress: (cb) => {
     const handler = (_e, p) => cb(p);
     ipcRenderer.on('task:progress', handler);

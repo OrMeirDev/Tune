@@ -7,8 +7,9 @@ import { ProgressPill } from '../../components/TaskProgress.jsx';
 import { api } from '../../api.js';
 import { useT } from '../../i18n.js';
 import { LicenseSection } from '../license/LicenseSection.jsx';
+import { PrivacySection } from '../onboarding/PrivacySection.jsx';
 
-export function SettingsPage({ version, status, onCheck, settings, onPickDir, onLang, onSound, service, serviceAttempt, onInstallService, onRemoveService, busy, prog }) {
+export function SettingsPage({ version, status, onCheck, settings, onPickDir, onLang, onSound, service, serviceAttempt, onInstallService, onRemoveService, busy, prog, onOnboarding, onRerunOnboarding }) {
   const t = useT();
   const [pawnioLinkFailed, setPawnioLinkFailed] = useState(false);
   const reviewPawnio = async () => {
@@ -43,6 +44,8 @@ export function SettingsPage({ version, status, onCheck, settings, onPickDir, on
             <button className={`toggle ${settings?.sound !== false ? 'on' : ''}`} role="switch" aria-checked={settings?.sound !== false} aria-label={t('se.sound')} onClick={() => onSound(settings?.sound === false)} />
           </div>
         </div>
+        <h2 className="settings-group-title">{t('ob.settingsTitle')}</h2>
+        <PrivacySection settings={settings} onDecision={onOnboarding} onRerun={onRerunOnboarding} operationBusy={busy} />
         <h2 className="settings-group-title">{t('ui.application')}</h2>
         <div className="setting">
           <div><div className="setting-title">{t('se.updates')}</div><div className="row-meta">{t('se.versionLine', { v: version || '…', msg })}</div></div>

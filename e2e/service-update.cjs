@@ -78,6 +78,7 @@ run.guard(async () => {
   const ready = async () => { while (!(await js(`document.querySelectorAll('.nav-item').length`))) await wait(50); };
   win.setContentSize(1347, 852); win.show(); win.focus(); win.webContents.focus();
   await ready();
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   win.webContents.setZoomFactor(1);
   const shot = createCapture({ win, outDir: OUT_DIR, run });
   const until = async (fn, ok, ms = 15000) => { const end = Date.now() + ms; let v; while (Date.now() < end) { v = await fn(); if (ok(v)) return v; await wait(150); } return v; };

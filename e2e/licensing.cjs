@@ -117,6 +117,7 @@ run.guard(async () => {
   win.webContents.on('console-message', (e, level, message) => { if (level >= 3) errors.push(message); });
   const js = (c) => win.webContents.executeJavaScript(c).catch((e) => `JS-ERR ${e.message}`);
   while (!(await js(`document.querySelectorAll('.nav-item').length`))) await wait(50);
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   win.webContents.setZoomFactor(1); win.setContentSize(1347, 852);
   const d = screen.getAllDisplays().find((x) => x.id !== screen.getPrimaryDisplay().id); if (d) win.setPosition(d.workArea.x + 40, d.workArea.y + 40);
   win.show(); win.focus(); win.webContents.focus();
