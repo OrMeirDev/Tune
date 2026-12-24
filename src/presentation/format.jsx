@@ -19,6 +19,10 @@ export const errText = (e, t) => ({
   'driver update terms required': t('err.driverTermsRequired'),
   busy: t('err.busy'),
   'not entitled': t('err.notEntitled'),
+  'report already exists': t('err.reportExists'),
+  'report destination invalid': t('err.reportDestination'),
+  'report save failed': t('err.reportSaveFailed'),
+  'report busy': t('err.reportBusy'),
   // the request reached the service or the helper, but no answer came: it may have run
   'no answer in time': t('err.noAnswer'),
   'the connection closed without an answer': t('err.noAnswer'),

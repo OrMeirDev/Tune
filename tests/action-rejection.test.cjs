@@ -27,3 +27,12 @@ test('two clicks during one action start it only once', async () => {
   assert.equal(two.error, 'busy'); assert.equal(calls, 1); release({ ok: true }); await one;
   delete globalThis.__actionStates;
 });
+
+test('a cancelled local report save is neutral, releases busy and never calls the success formatter', async () => {
+  globalThis.__actionStates = []; const msgs = [], useOperations = await hook();
+  const { act } = useOperations({ t: k => k, setMsg: v => msgs.push(v), setAdminUntil() {} });
+  const response = { ok: true, cancelled: true };
+  const r = await act('exportCustomerReport', async () => response, () => { assert.fail('cancelled save cannot report success'); });
+  assert.deepEqual(r, response); assert.deepEqual(msgs, [null]); assert.ok(globalThis.__actionStates.includes(null));
+  delete globalThis.__actionStates;
+});

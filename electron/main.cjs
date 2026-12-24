@@ -6,6 +6,7 @@ const { autoUpdater } = require('electron-updater');
 const sys = require('./system.cjs');
 const { pathToFileURL } = require('url');
 const { hardwareReport } = require('./report.cjs');
+const { createCustomerReportExporter } = require('./customer-report-export.cjs');
 const { createMeasureStore } = require('./measure-store.cjs');
 const { createOperationStore } = require('./infra/operation-store.cjs');
 const { createLicensing } = require('./licensing/index.cjs');
@@ -118,22 +119,21 @@ function exportMeasurements() {
   return { ok: true, data: file };
 }
 
-// A deliberate click exports a static, identifier-free HTML report; no real-time scan, service,
-// network or renderer-provided path. A unique filename with exclusive creation never overwrites.
-function exportCustomerReport() {
-  try {
-    const settings = getSettings();
-    const generatedAt = new Date().toISOString();
-    const stamp = generatedAt.replace(/[:.]/g, '-');
-    const file = path.join(settings.saveDir, `Tune-report-${stamp}-${crypto.randomUUID().slice(0, 8)}.html`);
+// A native privacy disclosure and Save As selection precede reading the local report history.
+// No scan, network, renderer path/bytes or automatic write into a shared default folder.
+const exportCustomerReport = createCustomerReportExporter({
+  getSettings,
+  now: () => new Date().toISOString(),
+  newId: () => crypto.randomUUID().slice(0, 8),
+  showConsent: (options) => dialog.showMessageBox(mainWindow, options),
+  choosePath: (options) => dialog.showSaveDialog(mainWindow, options),
+  renderReport: (options) => {
     const h = readHistory();
-    const history = [...h, ...sys.operationHistoryView(h)];
-    const html = measurements().customerReport(history, { lang: settings.lang, generatedAt });
-    fs.writeFileSync(file, html, { encoding: 'utf8', flag: 'wx' });
-    try { shell.showItemInFolder(file); } catch { /* the file is already saved */ }
-    return { ok: true, data: file };
-  } catch (e) { return { ok: false, error: String(e.message || e) }; }
-}
+    return measurements().customerReport([...h, ...sys.operationHistoryView(h)], options);
+  },
+  writeFile: fs.writeFileSync,
+  reveal: (file) => shell.showItemInFolder(file),
+});
 
 // ---------- licensing (licensing/: shipped defaults change nothing; see licensing/config.cjs) ----------
 

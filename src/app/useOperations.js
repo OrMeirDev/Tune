@@ -34,7 +34,7 @@ export function useOperations({ t, service, adminUntil, setAdminUntil, setMsg })
     }
     if (admin || r?.adminUntil) Promise.resolve().then(() => api.adminStatus()).then(setAdminUntil).catch(() => {});
     if (!r?.ok) setMsg({ kind: 'err', text: r?.code === 'noAnswer' ? t('err.noAnswer') : errText(r?.error, t) });
-    else if (done) setMsg({ kind: 'info', text: done(r.data) });
+    else if (done && !r.cancelled) setMsg({ kind: 'info', text: done(r.data) });
     return r;
   };
 
