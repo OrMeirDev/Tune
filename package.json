@@ -32,7 +32,7 @@
     "@vitejs/plugin-react": "^5.2.0",
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
-    "electron": "44.7.2",
+    "electron": "44.13.3",
     "electron-builder": "26.15.3",
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",
