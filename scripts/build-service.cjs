@@ -45,6 +45,14 @@ const buildInfo = (v) => {
 // path, where Set-AuthenticodeSignature's module doesn't load).
 const powershell = (command) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules'); ${command}`], { encoding: 'utf8', env: process.env }).trim();
 
+// Use the same isolated Windows PowerShell module path for extraction. PowerShell 7's
+// Archive module can otherwise be resolved by Windows PowerShell, whose .NET Framework
+// lacks the overload it uses. Treat extraction errors as terminating before copying DLLs.
+function expandArchive(archive, destination) {
+  const literal = (value) => "'" + value.replace(/'/g, "''") + "'";
+  powershell(`$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${literal(archive)} -DestinationPath ${literal(destination)} -Force`);
+}
+
 // The thumbprint of the certificate a file is signed with, or null.
 const signerOf = (file) => powershell(`$s = Get-AuthenticodeSignature -LiteralPath '${file.replace(/'/g, "''")}'; if ($s.SignerCertificate) { $s.SignerCertificate.Thumbprint }`) || null;
 
@@ -90,7 +98,7 @@ async function fetchLibreHardwareMonitor() {
   if (LHM.files.every((f) => fs.existsSync(path.join(out, f))) && fs.existsSync(path.join(out, 'LibreHardwareMonitor-LICENSE.txt'))) return;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lhm-'));
   fs.writeFileSync(path.join(tmp, 'lhm.zip'), await download(LHM.url, LHM.sha256));
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${path.join(tmp, 'lhm.zip')}' -DestinationPath '${path.join(tmp, 'x')}' -Force`]);
+  expandArchive(path.join(tmp, 'lhm.zip'), path.join(tmp, 'x'));
   for (const f of LHM.files) fs.copyFileSync(path.join(tmp, 'x', f), path.join(out, f));
   fs.writeFileSync(path.join(out, 'LibreHardwareMonitor-LICENSE.txt'), await download(LHM.license, LHM.licenseSha256));
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -140,4 +148,4 @@ function compile(exe, defines = []) {
   console.log(`service ${version} built (${manifest.id}${signer ? `, signed by ${signer}` : ', unsigned'}):`, Object.keys(manifest.files).join(', '));
 })().catch((e) => { console.error(e.message || e); process.exit(1); });
 
-module.exports = { buildInfo, manifestOf };
+module.exports = { buildInfo, manifestOf, expandArchive };
