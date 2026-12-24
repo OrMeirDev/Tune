@@ -36,7 +36,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-fund --no-audit
-      - run: npm audit --audit-level=moderate
       - run: npm test
       - name: licensing concurrency stability (five fresh process groups; every run must pass)
         if: ${{ !cancelled() }}
@@ -51,6 +50,11 @@ jobs:
       - name: main-process syntax
         shell: pwsh
         run: Get-ChildItem electron -Recurse -Filter *.cjs | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+      # Last, so that a newly published advisory can't stop the tests above from running; still required:
+      # a finding fails this job, and with it CI and the release gate. It runs after a failed test too.
+      - name: dependency audit (required)
+        if: ${{ !cancelled() }}
+        run: npm audit --audit-level=moderate
 
   e2e:
     name: real app (Windows, DPAPI)
