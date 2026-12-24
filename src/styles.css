@@ -744,3 +744,23 @@ html[dir=ltr] .path-text { text-align: left; }
   .setting { align-items: flex-start; flex-wrap: wrap; }
   .live-summary { display: block; }
 }
+
+/* Onboarding / privacy consent (features/onboarding): existing glass modal, segmented
+   controls and toggles; only layout for the stepper, ownership choices and rows. */
+.modal.onboarding { width: min(680px, 100%); }
+.ob-steps { display: flex; gap: 18px; list-style: none; margin: 0 0 18px; padding: 0; color: var(--muted); font-size: 14px; }
+.ob-steps li { display: inline-flex; align-items: center; gap: 7px; }
+.ob-steps li.on { color: var(--accent); font-weight: 600; }
+.ob-step-dot { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border); background: var(--card); font-size: 12.5px; }
+.ob-steps li.on .ob-step-dot, .ob-steps li.done .ob-step-dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ob-panel h3 { margin: 14px 0 10px; font-size: 17px; }
+.ob-ownership { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.ob-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: start; padding: 16px; border-radius: 16px; border: 1px solid var(--border); background: var(--card); }
+.ob-choice.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 1px 0 #fff; }
+.ob-local { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; color: var(--text); font-size: 15px; }
+.ob-local li { display: flex; align-items: center; gap: 9px; }
+.ob-local svg { color: var(--accent); flex-shrink: 0; }
+.ob-consent-row { padding: 14px 0; }
+.ob-actions { align-items: center; }
+.ob-actions-spacer { flex: 1; }
+.ob-cancel-note { margin-top: 10px; }

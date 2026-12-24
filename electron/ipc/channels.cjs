@@ -231,6 +231,13 @@ function createChannels(d) {
     'settings:setLang': { args: [oneOf(['he', 'en'])], run: (lang) => { d.settings.save({ ...d.settings.get(), lang }); return d.settings.get(); } },
     'settings:setSound': { args: [bool()], run: (on) => { d.settings.save({ ...d.settings.get(), sound: on }); return d.settings.get(); } },
     'settings:pickDir': { args: [], run: () => d.settings.pickDir() },
+    // Onboarding/privacy consent: an action enum, an ownership enum and four booleans,
+    // in CONSENT_KEYS order (domain/onboarding.cjs). Nothing else may cross.
+    'settings:setOnboarding': {
+      args: [oneOf(['confirm', 'skip', 'update', 'reset']), oneOf(['mine', 'customer', 'none']), bool(), bool(), bool(), bool()],
+      run: (action, ownership, scanSummaries, deviceName, hardwareList, analytics) =>
+        d.settings.setOnboarding(action, ownership === 'none' ? null : ownership, { scanSummaries, deviceName, hardwareList, analytics }),
+    },
 
     // Licensing (licensing/client.cjs): the window sends what the person typed or chose, and gets a
     // summary back; tokens, keys and certificates stay in the main process.

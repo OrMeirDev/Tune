@@ -12,6 +12,7 @@ const { createLicensing } = require('./licensing/index.cjs');
 const { createChannels, CACHE_KEYS } = require('./ipc/channels.cjs');
 const { createOffers } = require('./ipc/offers.cjs');
 const { isTrustedSender, dispatch, pageOf } = require('./ipc/guard.cjs');
+const { normalizeOnboarding, applyOnboardingDecision } = require('./domain/onboarding.cjs');
 
 sys.setOperationStore(createOperationStore({ file: path.join(app.getPath('userData'), 'operations.json') }));
 
@@ -37,11 +38,27 @@ const measurements = () => (measureStore ||= createMeasureStore({ file: path.joi
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function getSettings() {
   let s = {};
-  try { s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* first run */ }
+  let existed = true;
+  try { s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { existed = fs.existsSync(settingsFile()); /* first run, or unreadable */ }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
   // English unless the user picked Hebrew in Settings.
   // serviceLater: the pair of service versions "Later" was chosen for (the outdated-service notice)
   const serviceLater = typeof s.serviceLater === 'string' && /^(\d{1,6}|unknown)>\d{1,6}$/.test(s.serviceLater) ? s.serviceLater : null;
-  return { saveDir: s.saveDir && fs.existsSync(s.saveDir) ? s.saveDir : app.getPath('downloads'), lang: s.lang === 'he' ? 'he' : 'en', sound: s.sound !== false, serviceLater };
+  // Onboarding/privacy consent (domain/onboarding.cjs): sharing defaults to off. A settings
+  // file from before onboarding existed counts as completed, so existing users are not
+  // interrupted; they can review or re-run it from Settings. Only a truly first run
+  // (no settings file yet) starts incomplete.
+  const onboarding = 'onboarding' in s ? normalizeOnboarding(s.onboarding)
+    : { ...normalizeOnboarding(null), completed: existed };
+  return { saveDir: s.saveDir && fs.existsSync(s.saveDir) ? s.saveDir : app.getPath('downloads'), lang: s.lang === 'he' ? 'he' : 'en', sound: s.sound !== false, serviceLater, onboarding };
+}
+// One explicit onboarding/privacy decision from the window (enum + booleans only, checked in
+// ipc/channels.cjs). Stored locally in settings.json; nothing is uploaded anywhere.
+function setOnboarding(action, ownership, consent) {
+  const current = getSettings();
+  const onboarding = applyOnboardingDecision(current.onboarding, { action, ownership, consent });
+  saveSettings({ ...current, onboarding });
+  return getSettings();
 }
 function saveSettings(s) {
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
@@ -172,6 +189,7 @@ const channels = createChannels({
   settings: {
     get: getSettings,
     save: saveSettings,
+    setOnboarding,
     pickDir: async () => {
       const r = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'], defaultPath: getSettings().saveDir });
       if (!r.canceled && r.filePaths[0]) saveSettings({ ...getSettings(), saveDir: r.filePaths[0] });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 // The Tune name with its symbol on the right (vector, from the brand package).
 import brandLockup from './assets/brand/logo-lockup.svg';
@@ -17,6 +17,7 @@ import { centerItems } from './features/diagnostics/findingSelectors.js';
 import { SettingGuide } from './features/guides/SettingGuideDialog.jsx';
 import { HardwarePage } from './features/hardware/HardwarePage.jsx';
 import { HistoryPage } from './features/history/HistoryPage.jsx';
+import { OnboardingDialog } from './features/onboarding/OnboardingDialog.jsx';
 import { OverviewPage } from './features/overview/OverviewPage.jsx';
 import { PerfPage } from './features/performance/PerformancePage.jsx';
 import { useLiveSensors } from './features/sensors/useSensorSnapshot.js';
@@ -42,6 +43,10 @@ export default function App() {
   const [guide, setGuide] = useState(false);
   const [settingGuide, setSettingGuide] = useState(null);
   const [settings, setSettings] = useState(null);
+  // First-run onboarding: opened once settings load incomplete; closing it saves
+  // nothing and it returns next launch. Re-runnable from Settings at any time.
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   // the problem picked on the "fix a problem" page (or from the overview's shortcuts)
   const [problem, setProblem] = useState(null);
   // bumped when a measurement is stored, so the before/after panel reloads
@@ -72,6 +77,21 @@ export default function App() {
     adminStart, adminStop, installService, removeService, setLang, measureRest, exportMeasurements,
   } = useCommands({ t, act, results, loadService, setServiceAttempt, setGuide, setAdminUntil, setSettings, onMeasured: () => setMeasured((n) => n + 1) });
   const pickProblem = (p) => { setProblem(p); setPage('diagnose'); };
+  // One explicit onboarding/privacy decision; the main process normalizes and stores
+  // it locally (enum + booleans only cross the bridge, in CONSENT_KEYS order).
+  const onboardingDecision = async (action, ownership, consent) => {
+    const c = consent || {};
+    setSettings(await api.setOnboarding(action, ownership || 'none',
+      c.scanSummaries === true, c.deviceName === true, c.hardwareList === true, c.analytics === true));
+  };
+  // Auto-open only for the state settings first loaded in: resetting later in
+  // Settings must not pop the dialog up again unasked (re-run is its own button).
+  const onboardingAutoChecked = useRef(false);
+  useEffect(() => {
+    if (!settings || onboardingAutoChecked.current) return;
+    onboardingAutoChecked.current = true;
+    if (!settings.onboarding?.completed && !onboardingDismissed) setOnboardingOpen(true);
+  }, [settings, onboardingDismissed]);
 
   useEffect(() => {
     if (!api) return undefined;
@@ -144,8 +164,12 @@ export default function App() {
             />
           )}
           {page === 'history' && <HistoryPage busy={busy} onRestorePoint={restorePoint} measured={measured} />}
-          {page === 'settings' && <SettingsPage version={version} status={appUpdate} settings={settings} onLang={setLang} onSound={async (on) => setSettings(await api.setSound(on))} service={service} serviceAttempt={serviceAttempt} onInstallService={installService} onRemoveService={removeService} busy={busy} prog={prog} onPickDir={async () => setSettings(await api.pickSaveDir())} onCheck={async () => { setAppUpdate({ state: 'checking' }); if (!(await api.checkAppUpdate())) setAppUpdate({ state: 'dev' }); }} />}
+          {page === 'settings' && <SettingsPage version={version} status={appUpdate} settings={settings} onLang={setLang} onSound={async (on) => setSettings(await api.setSound(on))} service={service} serviceAttempt={serviceAttempt} onInstallService={installService} onRemoveService={removeService} busy={busy} prog={prog} onPickDir={async () => setSettings(await api.pickSaveDir())} onOnboarding={onboardingDecision} onRerunOnboarding={() => { setOnboardingDismissed(false); setOnboardingOpen(true); }} onCheck={async () => { setAppUpdate({ state: 'checking' }); if (!(await api.checkAppUpdate())) setAppUpdate({ state: 'dev' }); }} />}
         </main>
+        {onboardingOpen && settings && (
+          <OnboardingDialog settings={settings} onLang={setLang} onDecision={onboardingDecision}
+            onClose={() => { setOnboardingOpen(false); setOnboardingDismissed(true); }} />
+        )}
         {guide && bios?.latest && <BiosGuide bios={bios} onClose={() => setGuide(false)} onDownload={biosDownload} busy={busy === 'bios'} prog={prog.bios} />}
         {settingGuide && <SettingGuide item={settingGuide} boardMaker={hw?.boardMaker} onClose={() => setSettingGuide(null)} />}
         {service?.notice && !noticeClosed && (
