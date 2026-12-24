@@ -6,12 +6,13 @@
 // version with all sharing off (skip is never consent) and do not re-ask until
 // the policy version changes. Confirm records the explicit choices. Decisions go
 // through the main process (settings:setOnboarding), which re-normalizes them.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, ShieldCheck } from 'lucide-react';
 import { DialogFrame } from '../../components/DialogFrame.jsx';
 import { needsOnboardingPrompt, normalizeOnboarding } from '../../domain/onboarding.mjs';
 import { useT } from '../../i18n.js';
 import { ConsentToggles } from './ConsentToggles.jsx';
+import { OwnershipChoices } from './OwnershipChoices.jsx';
 
 const STEPS = ['ob.stepLanguage', 'ob.stepDevice', 'ob.stepPrivacy'];
 const LOCAL_POINTS = ['ob.localScan', 'ob.localFindings', 'ob.localApproval', 'ob.localDrivers'];
@@ -19,25 +20,35 @@ const LOCAL_POINTS = ['ob.localScan', 'ob.localFindings', 'ob.localApproval', 'o
 export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
   const t = useT();
   const initial = normalizeOnboarding(settings?.onboarding);
+  const due = needsOnboardingPrompt(initial);
   const [step, setStep] = useState(0);
-  const [ownership, setOwnership] = useState(initial.ownership || 'mine');
-  const [consent, setConsent] = useState(initial.consent);
+  const [ownership, setOwnership] = useState(due ? null : initial.ownership);
+  const [consent, setConsent] = useState(due ? normalizeOnboarding(null).consent : initial.consent);
   const [busy, setBusy] = useState(false);
-
-  const decide = async (action) => {
-    if (busy) return;
+  const pending = useRef(false);
+  const [error, setError] = useState(false);
+  const run = async (fn, close = false) => {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
+    setError(false);
     try {
-      await onDecision(action, ownership, consent);
-      onClose();
-    } finally {
-      setBusy(false);
-    }
+      await fn();
+      if (close) onClose();
+    } catch { setError(true); }
+    finally { pending.current = false; setBusy(false); }
   };
-  // Dismissing a due prompt is a deferral, recorded as such. Dismissing a
-  // voluntary re-run (already decided at this version) changes nothing, so it
-  // can never wipe a completed consent back to deferred.
-  const dismiss = () => (needsOnboardingPrompt(initial) ? decide('skip') : onClose());
+  const decide = (action) => run(() => onDecision(action, ownership, consent), true);
+  const dismiss = () => {
+    if (pending.current) return;
+    if (due) return decide('skip');
+    onClose();
+  };
+  const chooseOwner = (value) => {
+    if (pending.current || value === ownership) return;
+    setOwnership(value);
+    setConsent(normalizeOnboarding(null).consent);
+  };
 
   return (
     <DialogFrame onClose={dismiss} labelledBy="ob-title" className="onboarding">
@@ -59,8 +70,8 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
       {step === 0 && (
         <div className="ob-panel">
           <div className="segmented" role="group" aria-label={t('ob.stepLanguage')}>
-            <button type="button" className={t.lang === 'en' ? 'on' : ''} aria-pressed={t.lang === 'en'} onClick={() => onLang('en')}>English</button>
-            <button type="button" className={t.lang === 'he' ? 'on' : ''} aria-pressed={t.lang === 'he'} onClick={() => onLang('he')}>עברית</button>
+            <button type="button" className={t.lang === 'en' ? 'on' : ''} aria-pressed={t.lang === 'en'} disabled={busy} onClick={() => run(() => onLang('en'))}>English</button>
+            <button type="button" className={t.lang === 'he' ? 'on' : ''} aria-pressed={t.lang === 'he'} disabled={busy} onClick={() => run(() => onLang('he'))}>עברית</button>
           </div>
           <p className="row-meta">{t('ob.languageNote')}</p>
         </div>
@@ -69,24 +80,7 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
       {step === 1 && (
         <div className="ob-panel">
           <h3>{t('ob.ownershipTitle')}</h3>
-          <div role="radiogroup" aria-label={t('ob.ownershipTitle')} className="ob-ownership">
-            {[
-              ['mine', 'ob.ownershipMine', 'ob.ownershipMineNote'],
-              ['customer', 'ob.ownershipCustomer', 'ob.ownershipCustomerNote'],
-            ].map(([value, title, note]) => (
-              <button
-                key={value}
-                type="button"
-                role="radio"
-                aria-checked={ownership === value}
-                className={`ob-choice ${ownership === value ? 'on' : ''}`}
-                onClick={() => setOwnership(value)}
-              >
-                <span className="setting-title">{t(title)}</span>
-                <span className="row-meta">{t(note)}</span>
-              </button>
-            ))}
-          </div>
+          <OwnershipChoices ownership={ownership} onChange={chooseOwner} disabled={busy} detailed />
           <h3><ShieldCheck size={16} style={{ verticalAlign: -3 }} /> {t('ob.localTitle')}</h3>
           <ul className="ob-local">
             {LOCAL_POINTS.map((key) => (
@@ -110,15 +104,18 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
       )}
 
       <div className="modal-actions ob-actions">
-        <button type="button" className="btn-ghost" onClick={dismiss} disabled={busy}>{t('ob.skip')}</button>
+        <button type="button" className="btn-ghost" data-onboarding-skip onClick={dismiss} disabled={busy}>{t(due ? 'ob.skip' : 'ob.cancel')}</button>
         {step > 0 && <button type="button" className="btn-ghost" onClick={() => setStep(step - 1)} disabled={busy}>{t('ob.back')}</button>}
         <span className="ob-actions-spacer" />
-        {step < 2 && <button type="button" className="btn-primary" onClick={() => setStep(step + 1)} disabled={busy}>{t('ob.next')}</button>}
+        {step < 2 && <button type="button" className="btn-primary" data-onboarding-next onClick={() => setStep(step + 1)} disabled={busy || (step === 1 && !ownership)}>{t('ob.next')}</button>}
         {step === 2 && (
-          <button type="button" className="btn-primary" onClick={() => decide('confirm')} disabled={busy}>{t('ob.confirm')}</button>
+          <button type="button" className="btn-primary" data-onboarding-confirm onClick={() => decide('confirm')} disabled={busy || !ownership}>{t('ob.confirm')}</button>
         )}
       </div>
-      <p className="row-meta ob-cancel-note">{t('ob.cancelNote')}</p>
+      <p className="row-meta ob-cancel-note">{t(due ? 'ob.cancelNote' : 'ob.closeNote')}</p>
+      {error && <div role="alert" className="row-meta warn-text">{t('ob.saveError')}
+        <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>{t('ob.closeWithoutSaving')}</button>
+      </div>}
     </DialogFrame>
   );
 }

@@ -35,7 +35,7 @@ export function SettingsPage({ version, status, onCheck, settings, onPickDir, on
           </div>
         </div>
         <h2 className="settings-group-title">{t('ob.settingsTitle')}</h2>
-        <PrivacySection settings={settings} onDecision={onOnboarding} onRerun={onRerunOnboarding} />
+        <PrivacySection settings={settings} onDecision={onOnboarding} onRerun={onRerunOnboarding} operationBusy={busy} />
         <h2 className="settings-group-title">{t('ui.application')}</h2>
         <div className="setting">
           <div><div className="setting-title">{t('se.updates')}</div><div className="row-meta">{t('se.versionLine', { v: version || '…', msg })}</div></div>

@@ -86,6 +86,7 @@ run.guard(async () => {
   win.webContents.on('render-process-gone', (_e, details) => errors.push(details.reason));
   const js = code => win.webContents.executeJavaScript(code);
   for (let i = 0; i < 100 && !await js(`document.querySelectorAll('.nav-item').length === 10 && !document.querySelector('.dot-off')`); i++) await wait(50);
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   const go = async route => { await js(`document.querySelectorAll('.nav-item')[${routes.indexOf(route)}].click()`); await wait(650); };
   const screenshot = async name => {
     win.webContents.invalidate(); await wait(650);

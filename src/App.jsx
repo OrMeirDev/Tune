@@ -26,7 +26,7 @@ import { ServiceUpdateNotice } from './features/settings/ServiceUpdateNotice.jsx
 import { SettingsPage } from './features/settings/SettingsPage.jsx';
 import { StartupPage } from './features/startup/StartupPage.jsx';
 import { UpdatesPage } from './features/updates/UpdatesPage.jsx';
-import { needsOnboardingPrompt } from './domain/onboarding.mjs';
+import { needsOnboardingPrompt, applyOnboardingDecision } from './domain/onboarding.mjs';
 import { scanVerdict } from './domain/scan-verdict.mjs';
 import { LangContext, makeT } from './i18n.js';
 
@@ -83,17 +83,29 @@ export default function App() {
   // it locally (enum + booleans only cross the bridge, in CONSENT_KEYS order).
   const onboardingDecision = async (action, ownership, consent) => {
     const c = consent || {};
-    setSettings(await api.setOnboarding(action, ownership || 'none',
-      c.scanSummaries === true, c.deviceName === true, c.hardwareList === true, c.analytics === true));
+    const decision = { action, ownership, consent: c };
+    const expected = applyOnboardingDecision(settings?.onboarding, decision);
+    const next = await api.setOnboarding(action, ownership || 'none',
+      c.scanSummaries === true, c.deviceName === true, c.hardwareList === true, c.analytics === true);
+    if (!next?.onboarding || JSON.stringify(next.onboarding) !== JSON.stringify(expected)) {
+      throw new Error('onboarding save not confirmed');
+    }
+    setSettings((previous) => ({ ...(previous || next), onboarding: expected }));
+    return expected;
   };
   // Auto-open only for the state settings first loaded in: resetting later in
   // Settings must not pop the dialog up again unasked (re-run is its own button).
   const onboardingAutoChecked = useRef(false);
   useEffect(() => {
     if (!settings || onboardingAutoChecked.current) return;
+    if (!needsOnboardingPrompt(settings.onboarding) || onboardingDismissed) {
+      onboardingAutoChecked.current = true;
+      return;
+    }
+    if (busy || guide || settingGuide) return;
     onboardingAutoChecked.current = true;
-    if (needsOnboardingPrompt(settings.onboarding) && !onboardingDismissed) setOnboardingOpen(true);
-  }, [settings, onboardingDismissed]);
+    setOnboardingOpen(true);
+  }, [settings, onboardingDismissed, busy, guide, settingGuide]);
 
   useEffect(() => {
     if (!api) return undefined;
@@ -166,15 +178,15 @@ export default function App() {
             />
           )}
           {page === 'history' && <HistoryPage busy={busy} onRestorePoint={restorePoint} measured={measured} />}
-          {page === 'settings' && <SettingsPage version={version} status={appUpdate} settings={settings} onLang={setLang} onSound={async (on) => setSettings(await api.setSound(on))} service={service} serviceAttempt={serviceAttempt} onInstallService={installService} onRemoveService={removeService} busy={busy} prog={prog} onPickDir={async () => setSettings(await api.pickSaveDir())} onOnboarding={onboardingDecision} onRerunOnboarding={() => { setOnboardingDismissed(false); setOnboardingOpen(true); }} onCheck={async () => { setAppUpdate({ state: 'checking' }); if (!(await api.checkAppUpdate())) setAppUpdate({ state: 'dev' }); }} />}
+          {page === 'settings' && <SettingsPage version={version} status={appUpdate} settings={settings} onLang={setLang} onSound={async (on) => setSettings(await api.setSound(on))} service={service} serviceAttempt={serviceAttempt} onInstallService={installService} onRemoveService={removeService} busy={busy} prog={prog} onPickDir={async () => setSettings(await api.pickSaveDir())} onOnboarding={onboardingDecision} onRerunOnboarding={() => { if (!busy) { setOnboardingDismissed(false); setOnboardingOpen(true); } }} onCheck={async () => { setAppUpdate({ state: 'checking' }); if (!(await api.checkAppUpdate())) setAppUpdate({ state: 'dev' }); }} />}
         </main>
         {onboardingOpen && settings && (
           <OnboardingDialog settings={settings} onLang={setLang} onDecision={onboardingDecision}
             onClose={() => { setOnboardingOpen(false); setOnboardingDismissed(true); }} />
         )}
-        {guide && bios?.latest && <BiosGuide bios={bios} onClose={() => setGuide(false)} onDownload={biosDownload} busy={busy === 'bios'} prog={prog.bios} />}
-        {settingGuide && <SettingGuide item={settingGuide} boardMaker={hw?.boardMaker} onClose={() => setSettingGuide(null)} />}
-        {service?.notice && !noticeClosed && (
+        {!onboardingOpen && guide && bios?.latest && <BiosGuide bios={bios} onClose={() => setGuide(false)} onDownload={biosDownload} busy={busy === 'bios'} prog={prog.bios} />}
+        {!onboardingOpen && settingGuide && <SettingGuide item={settingGuide} boardMaker={hw?.boardMaker} onClose={() => setSettingGuide(null)} />}
+        {!onboardingOpen && service?.notice && !noticeClosed && (
           <ServiceUpdateNotice service={service} busy={busy}
             onUpdate={() => { setNoticeClosed(true); installService(); }}
             onLater={async () => { setNoticeClosed(true); setService(await api.serviceLater()); }} />

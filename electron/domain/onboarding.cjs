@@ -30,35 +30,32 @@ function defaultOnboarding() {
 
 function normalizeConsent(value, ownership) {
   const consent = noConsent();
-  if (ownership === 'customer' || !value || typeof value !== 'object' || Array.isArray(value)) return consent;
-  for (const k of CONSENT_KEYS) consent[k] = value[k] === true;
+  if (ownership !== 'mine' || !value || typeof value !== 'object' || Array.isArray(value)) return consent;
+  for (const k of CONSENT_KEYS) consent[k] = Object.hasOwn(value, k) && value[k] === true;
   return consent;
 }
 
 function normalizeOnboarding(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaultOnboarding();
-  const ownership = OWNERSHIPS.includes(value.ownership) ? value.ownership : null;
-  // Legacy shape (pre-versioning) carried only `completed`; honour it as a status
-  // but with policyVersion 0, so the versioned prompt still runs once.
-  const status = STATUSES.includes(value.status) ? value.status
-    : value.completed === true ? 'completed' : null;
-  const policyVersion = Number.isInteger(value.policyVersion) && value.policyVersion >= 0
-    ? value.policyVersion : 0;
+  // Only a current-policy, explicit completed decision with a known owner can carry
+  // consent. Legacy, unknown, damaged, old and future shapes are treated as undecided.
+  if (!Object.hasOwn(value, 'policyVersion') || !Object.hasOwn(value, 'status') ||
+      value.policyVersion !== POLICY_VERSION || !STATUSES.includes(value.status) ||
+      (Object.hasOwn(value, 'completed') && value.completed !== (value.status === 'completed'))) return defaultOnboarding();
+  if (value.status === 'deferred') {
+    return { status: 'deferred', policyVersion: POLICY_VERSION, completed: false, ownership: null, consent: noConsent() };
+  }
+  if (!Object.hasOwn(value, 'ownership') || !OWNERSHIPS.includes(value.ownership)) return defaultOnboarding();
   return {
-    status,
-    policyVersion,
-    completed: status === 'completed',
-    // A deferral is never consent, whatever a damaged/edited file claims.
-    ownership,
-    consent: status === 'deferred' ? noConsent() : normalizeConsent(value.consent, ownership),
+    status: 'completed', policyVersion: POLICY_VERSION, completed: true,
+    ownership: value.ownership, consent: normalizeConsent(value.consent, value.ownership),
   };
 }
 
-// Ask when there is no decision yet (fresh install or upgrade without stored
-// state), or when the stored decision predates the current policy version.
+// A policy mismatch (including future/unknown versions) is never authorization.
 function needsOnboardingPrompt(value, currentVersion = POLICY_VERSION) {
   const state = normalizeOnboarding(value);
-  return state.status === null || state.policyVersion < currentVersion;
+  return state.status === null || state.policyVersion !== currentVersion;
 }
 
 // One explicit decision. 'confirm' needs a valid ownership and completes at the
@@ -75,13 +72,14 @@ function applyOnboardingDecision(current, decision) {
   if (decision.action === 'skip') {
     return {
       status: 'deferred', policyVersion: POLICY_VERSION, completed: false,
-      ownership: ownership ?? before.ownership, consent: noConsent(),
+      ownership: null, consent: noConsent(),
     };
   }
   if (!ownership) return before;
   return {
     status: 'completed', policyVersion: POLICY_VERSION, completed: true,
-    ownership, consent: normalizeConsent(decision.consent, ownership),
+    ownership, consent: decision.action === 'update' && (before.status !== 'completed' || before.ownership !== ownership)
+      ? noConsent() : normalizeConsent(decision.consent, ownership),
   };
 }
 

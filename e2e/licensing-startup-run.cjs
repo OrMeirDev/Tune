@@ -69,6 +69,7 @@ run.guard(async () => {
   let win; while (!(win = BrowserWindow.getAllWindows()[0])) await wait(20);
   const js = (c) => win.webContents.executeJavaScript(c).catch((e) => `JS-ERR ${e.message}`);
   while (!(await js(`document.querySelectorAll('.nav-item').length`))) await wait(50);
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   const windowAt = ps.since();
   await js(`[...document.querySelectorAll('.nav-item')].at(-1).click()`);
   const settingsAt = ps.since();

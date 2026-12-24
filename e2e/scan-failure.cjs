@@ -63,6 +63,7 @@ app.whenReady().then(async () => {
   win.webContents.on('dom-ready', () => win.webContents.executeJavaScript(`(() => { window.__chimes = 0; const play = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function () { window.__chimes++; return play.call(this); }; })()`));
   const js = (c) => win.webContents.executeJavaScript(c).catch(() => null);
   while (!(await js(`document.querySelectorAll('.nav-item').length`))) await wait(50);
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   await js(`[...document.querySelectorAll('.nav-item')].at(-1).click()`); await wait(200);
   await js(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'English')?.click()`); await wait(200);
   await js(`document.querySelectorAll('.nav-item')[0].click()`);

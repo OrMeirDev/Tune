@@ -56,7 +56,7 @@ test('skip defers with all sharing off; skipping is never consent', async () => 
   for (const d of await both()) {
     assert.deepEqual(
       d.applyOnboardingDecision(d.defaultOnboarding(), { action: 'skip', ownership: 'mine', consent: ALL_ON }),
-      { status: 'deferred', policyVersion: d.POLICY_VERSION, completed: false, ownership: 'mine', consent: ALL_OFF });
+      { status: 'deferred', policyVersion: d.POLICY_VERSION, completed: false, ownership: null, consent: ALL_OFF });
     assert.deepEqual(
       d.applyOnboardingDecision(d.defaultOnboarding(), { action: 'skip' }),
       { status: 'deferred', policyVersion: d.POLICY_VERSION, completed: false, ownership: null, consent: ALL_OFF });
@@ -93,10 +93,10 @@ test('normalize rejects garbage, unknown keys and non-boolean consent', async ()
         completed: 'yes', ownership: 'mine', admin: true,
         consent: { scanSummaries: 'true', deviceName: 1, hardwareList: true, analytics: null, extra: true },
       }),
-      { status: null, policyVersion: 0, completed: false, ownership: 'mine', consent: { ...ALL_OFF, hardwareList: true } });
+      d.defaultOnboarding());
     assert.deepEqual(
       d.normalizeOnboarding({ completed: true, ownership: 'root', consent: ALL_ON }),
-      { status: 'completed', policyVersion: 0, completed: true, ownership: null, consent: ALL_ON });
+      d.defaultOnboarding());
     // bogus status/version never silence the prompt
     for (const bad of [{ status: 'done', policyVersion: 1 }, { status: 'deferred', policyVersion: '1' },
       { status: 'deferred', policyVersion: -1 }, { status: 'deferred', policyVersion: 1.5 }]) {
@@ -179,7 +179,7 @@ test('IPC: a valid decision persists locally and preserves existing settings fie
   assert.deepEqual(r2.onboarding, { status: 'completed', policyVersion: main.POLICY_VERSION, completed: true, ownership: 'customer', consent: ALL_OFF });
   // skip and reset round-trip
   assert.deepEqual((await w.call('settings:setOnboarding', 'skip', 'none', true, true, true, true)).onboarding,
-    { status: 'deferred', policyVersion: main.POLICY_VERSION, completed: false, ownership: 'customer', consent: ALL_OFF });
+    { status: 'deferred', policyVersion: main.POLICY_VERSION, completed: false, ownership: null, consent: ALL_OFF });
   assert.deepEqual((await w.call('settings:setOnboarding', 'reset', 'none', false, false, false, false)).onboarding,
     main.defaultOnboarding());
 });
@@ -189,6 +189,8 @@ test('IPC: malformed onboarding requests are refused and store nothing', async (
   const bad = [
     ['confirm', 'mine', 'yes', false, false, false],
     ['confirm', 'theirs', true, false, false, false],
+    ['confirm', 'none', true, false, false, false],
+    ['update', 'none', true, false, false, false],
     ['yes', 'mine', true, false, false, false],
     ['confirm', 'mine', true, false, false],
     ['confirm', 'mine', true, false, false, false, 'extra'],
@@ -266,7 +268,9 @@ test('IPC upgrade: existing settings are preserved and the prompt is due once', 
   // reversal from Settings: an explicit update completes with chosen consent
   const rev = await w.call('settings:setOnboarding', 'update', 'mine', true, false, false, false);
   assert.equal(rev.onboarding.status, 'completed');
-  assert.deepEqual(rev.onboarding.consent, { ...ALL_OFF, scanSummaries: true });
+  assert.deepEqual(rev.onboarding.consent, ALL_OFF);
+  const explicit = await w.call('settings:setOnboarding', 'update', 'mine', true, false, false, false);
+  assert.deepEqual(explicit.onboarding.consent, { ...ALL_OFF, scanSummaries: true });
 });
 
 test('every onboarding string exists in English and Hebrew (RTL parity)', async () => {
@@ -284,10 +288,39 @@ test('every onboarding string exists in English and Hebrew (RTL parity)', async 
   }
   // the honesty copy is present in both languages: stored locally, nothing uploaded
   assert.match(STRINGS.en['ob.privacyNote'], /only on this PC/);
-  assert.match(STRINGS.en['ob.privacyNote'], /nothing is uploaded/);
+  assert.match(STRINGS.en['ob.privacyNote'], /does not upload scan results/);
+  assert.match(STRINGS.en['ob.privacyNote'], /licensing may use the network/);
   // skip is equally explicit in both languages and never reads as consent
   assert.match(STRINGS.en['ob.skip'], /Skip for now/);
   assert.match(STRINGS.en['ob.skip'], /Continue locally/);
   assert.ok(STRINGS.he['ob.skip'].length > 0);
   assert.ok(STRINGS.he['ob.settingsStatusDeferred'].length > 0);
+});
+
+test('invalid, legacy, old and future consent states fail closed and prompt again', async () => {
+  for (const d of await both()) {
+    const stale = [
+      {status:null,policyVersion:1,ownership:'mine',consent:ALL_ON},
+      {completed:true,ownership:'mine',consent:ALL_ON},
+      {status:'completed',policyVersion:1,ownership:'none',consent:ALL_ON},
+      {status:'completed',policyVersion:0,ownership:'mine',consent:ALL_ON},
+      {status:'completed',policyVersion:99,ownership:'mine',consent:ALL_ON},
+      {status:'completed',policyVersion:1,completed:false,ownership:'mine',consent:ALL_ON},
+      {status:'deferred',policyVersion:1,completed:true,ownership:'mine',consent:ALL_ON},
+      Object.create({status:'completed',policyVersion:1,ownership:'mine',consent:ALL_ON}),
+      {status:'deferred',policyVersion:99,ownership:'mine',consent:ALL_ON},
+    ];
+    for (const v of stale) {
+      assert.deepEqual(d.normalizeOnboarding(v), d.defaultOnboarding(), JSON.stringify(v));
+      assert.equal(d.needsOnboardingPrompt(v), true);
+      assert.deepEqual(d.applyOnboardingDecision(v, {action:'update',ownership:'mine',consent:ALL_ON}).consent, ALL_OFF);
+    }
+    const customer = d.applyOnboardingDecision(d.defaultOnboarding(), {action:'confirm',ownership:'customer',consent:ALL_ON});
+    const mine = d.applyOnboardingDecision(customer,{action:'update',ownership:'mine',consent:ALL_ON});
+    assert.deepEqual(mine.consent, ALL_OFF);
+    assert.deepEqual(d.applyOnboardingDecision(mine,{action:'update',ownership:'mine',consent:ALL_ON}).consent, ALL_ON);
+    assert.deepEqual(d.applyOnboardingDecision(mine,{action:'skip',ownership:'mine',consent:ALL_ON}).ownership,null);
+    const inherited = Object.create(ALL_ON);
+    assert.deepEqual(d.applyOnboardingDecision(mine,{action:'confirm',ownership:'mine',consent:inherited}).consent,ALL_OFF);
+  }
 });

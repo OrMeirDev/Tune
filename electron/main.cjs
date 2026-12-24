@@ -13,6 +13,7 @@ const { createChannels, CACHE_KEYS } = require('./ipc/channels.cjs');
 const { createOffers } = require('./ipc/offers.cjs');
 const { isTrustedSender, dispatch, pageOf } = require('./ipc/guard.cjs');
 const { normalizeOnboarding, applyOnboardingDecision } = require('./domain/onboarding.cjs');
+const { writeSettingsFile } = require('./infra/settings-file.cjs');
 
 sys.setOperationStore(createOperationStore({ file: path.join(app.getPath('userData'), 'operations.json') }));
 
@@ -36,10 +37,13 @@ const measurements = () => (measureStore ||= createMeasureStore({ file: path.joi
 // ---------- settings (the save folder is chosen only here) ----------
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-function getSettings() {
+function readSettings() {
   let s = {};
   try { s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* first run, or unreadable */ }
-  if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+}
+function getSettings() {
+  const s = readSettings();
   // English unless the user picked Hebrew in Settings.
   // serviceLater: the pair of service versions "Later" was chosen for (the outdated-service notice)
   const serviceLater = typeof s.serviceLater === 'string' && /^(\d{1,6}|unknown)>\d{1,6}$/.test(s.serviceLater) ? s.serviceLater : null;
@@ -49,7 +53,7 @@ function getSettings() {
   // versioned status/policyVersion in the stored state decides re-prompts, and
   // every other existing setting is preserved untouched.
   const onboarding = normalizeOnboarding(s.onboarding);
-  return { saveDir: s.saveDir && fs.existsSync(s.saveDir) ? s.saveDir : app.getPath('downloads'), lang: s.lang === 'he' ? 'he' : 'en', sound: s.sound !== false, serviceLater, onboarding };
+  return { saveDir: typeof s.saveDir === 'string' && fs.existsSync(s.saveDir) ? s.saveDir : app.getPath('downloads'), lang: s.lang === 'he' ? 'he' : 'en', sound: s.sound !== false, serviceLater, onboarding };
 }
 // One explicit onboarding/privacy decision from the window (enum + booleans only, checked in
 // ipc/channels.cjs). Stored locally in settings.json; nothing is uploaded anywhere.
@@ -60,8 +64,9 @@ function setOnboarding(action, ownership, consent) {
   return getSettings();
 }
 function saveSettings(s) {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
+  // Preserve unknown local settings without exposing them to the renderer, and
+  // never truncate the old file if saving these preferences fails.
+  writeSettingsFile(settingsFile(), { ...readSettings(), ...s });
 }
 
 // ---------- app updates (same flow as Grab and Morph: GitHub releases, silent install + relaunch) ----------

@@ -96,6 +96,7 @@ app.whenReady().then(async () => {
   win.show();
   const js = (c) => win.webContents.executeJavaScript(c).catch(() => null);
   while (!(await js(`document.querySelectorAll('.nav-item, nav button, .sidebar button').length`))) await wait(50);
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   // Let the first scan finish so pages show fresh results (no "updating" label).
   for (let i = 0; i < 180 && (await js(`!!document.querySelector('.dot-off, .stale-chip')`)); i++) await wait(1000);
   await wait(1500);

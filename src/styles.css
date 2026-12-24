@@ -764,3 +764,10 @@ html[dir=ltr] .path-text { text-align: left; }
 .ob-actions { align-items: center; }
 .ob-actions-spacer { flex: 1; }
 .ob-cancel-note { margin-top: 10px; }
+/* Native ownership radios remain keyboard/focus accessible, including RTL. */
+.ob-choice { cursor: pointer; }
+.ob-choice input[type=radio] { accent-color: var(--accent); margin: 0 0 4px; }
+.ob-choice:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ob-ownership-settings { display: flex; gap: 6px; }
+.ob-ownership-settings .ob-choice { flex-direction: row; align-items: center; padding: 8px 12px; gap: 8px; }
+.ob-ownership-settings .ob-choice input[type=radio] { margin: 0; }

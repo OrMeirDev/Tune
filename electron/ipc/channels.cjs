@@ -235,8 +235,10 @@ function createChannels(d) {
     // in CONSENT_KEYS order (domain/onboarding.cjs). Nothing else may cross.
     'settings:setOnboarding': {
       args: [oneOf(['confirm', 'skip', 'update', 'reset']), oneOf(['mine', 'customer', 'none']), bool(), bool(), bool(), bool()],
-      run: (action, ownership, scanSummaries, deviceName, hardwareList, analytics) =>
-        d.settings.setOnboarding(action, ownership === 'none' ? null : ownership, { scanSummaries, deviceName, hardwareList, analytics }),
+      run: (action, ownership, scanSummaries, deviceName, hardwareList, analytics) => {
+        if ((action === 'confirm' || action === 'update') && ownership === 'none') return { ok: false, error: 'invalid request' };
+        return d.settings.setOnboarding(action, ownership === 'none' ? null : ownership, { scanSummaries, deviceName, hardwareList, analytics });
+      },
     },
 
     // Licensing (licensing/client.cjs): the window sends what the person typed or chose, and gets a

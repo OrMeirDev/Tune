@@ -36,6 +36,7 @@ app.whenReady().then(async () => {
   win.show();
   const js = (c) => win.webContents.executeJavaScript(c).catch((e) => 'JS-ERR ' + e.message);
   while (!(await js(`document.querySelectorAll('.nav-item').length`))) await wait(50);
+  await require('./onboarding-fixture.cjs').dismissInitialOnboarding(win);
   for (let i = 0; i < 180 && (await js(`!!document.querySelector('.dot-off')`)); i++) await wait(1000);
   const startUrl = win.webContents.getURL();
   const bios = await js(`window.tune.biosDownload('bios')`);
