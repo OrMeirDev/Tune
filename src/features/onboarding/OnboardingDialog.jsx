@@ -44,11 +44,19 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
     if (due) return decide('skip');
     onClose();
   };
+  const advance = () => {
+    if (pending.current || (step === 1 && !ownership)) return;
+    // Exploring the radio group is draft-only. Explicitly advancing with a
+    // customer device clears every local sharing choice so Back → mine
+    // cannot revive earlier opt-ins. Persistence still requires Confirm.
+    if (step === 1 && ownership === 'customer') setConsent(normalizeOnboarding(null).consent);
+    setStep(step + 1);
+  };
   const chooseOwner = (value) => {
     if (pending.current || value === ownership) return;
     setOwnership(value);
-    // Draft only: consent choices survive exploring "customer" and coming
-    // back; confirming a customer device forces sharing off in the domain.
+    // Draft only: radio exploration is reversible until the explicit Next.
+    // Confirm still applies the main process's customer-off domain rule.
   };
 
   return (
@@ -108,7 +116,7 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
         <button type="button" className="btn-ghost" data-onboarding-skip onClick={dismiss} disabled={busy}>{t(due ? 'ob.skip' : 'ob.cancel')}</button>
         {step > 0 && <button type="button" className="btn-ghost" onClick={() => setStep(step - 1)} disabled={busy}>{t('ob.back')}</button>}
         <span className="ob-actions-spacer" />
-        {step < 2 && <button type="button" className="btn-primary" data-onboarding-next onClick={() => setStep(step + 1)} disabled={busy || (step === 1 && !ownership)}>{t('ob.next')}</button>}
+        {step < 2 && <button type="button" className="btn-primary" data-onboarding-next onClick={advance} disabled={busy || (step === 1 && !ownership)}>{t('ob.next')}</button>}
         {step === 2 && (
           <button type="button" className="btn-primary" data-onboarding-confirm onClick={() => decide('confirm')} disabled={busy || !ownership}>{t('ob.confirm')}</button>
         )}
