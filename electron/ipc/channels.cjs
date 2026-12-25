@@ -16,6 +16,12 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
 const OWNER_CODE = /^\d{6}$/;
 const SERIAL = /^[0-9A-Za-z \-]{1,64}$/;
 const LICENSE_ID = /^[a-z]{3,4}_[0-9a-f]{24}$/;
+// Recovery review: the window may carry only an ephemeral token the main
+// process issued for one unresolved record it found itself (never an
+// operation ID, path or descriptor). The main process checks the token is
+// one it issued; listing and reconcile-all carry no arguments at all.
+const RECOVERY_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RECOVERY_UNAVAILABLE = { ok: false, unavailable: true, items: [], truncated: false, cap: { used: null, limit: 500, full: false, known: false }, checkBatch: 16 };
 
 // Runs `fn` with what an offer lookup found, or returns the lookup's refusal.
 const withOffer = (found, fn) => (found.ok ? fn(found.data) : found);
@@ -195,6 +201,21 @@ function createChannels(d) {
       try { recovered = await sys.operationHistory?.(history) || []; } catch {}
       return [...history, ...recovered].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     } },
+    // Recovery review is never entitlement-gated (like history): it only
+    // re-asks for a recorded status through the existing query.
+    'recovery:list': { args: [], run: () => (sys.operationRecoveryView ? sys.operationRecoveryView() : RECOVERY_UNAVAILABLE) },
+    'recovery:reconcile': {
+      args: [match(RECOVERY_TOKEN, 36)],
+      run: (token) => (sys.operationRecoveryReconcile
+        ? sys.operationRecoveryReconcile(token)
+        : { ok: false, outcome: 'unavailable', view: RECOVERY_UNAVAILABLE }),
+    },
+    'recovery:reconcileAll': {
+      args: [],
+      run: () => (sys.operationRecoveryReconcileAll
+        ? sys.operationRecoveryReconcileAll()
+        : { ok: false, outcome: 'unavailable', resolved: 0, view: RECOVERY_UNAVAILABLE }),
+    },
     // only https pages, without credentials in the address
     'link:open': { args: [match(/^https:\/\/[^\s@/]+(\/[^\s]*)?$/, 2048)], run: (url) => d.shell.openExternal(url) },
 

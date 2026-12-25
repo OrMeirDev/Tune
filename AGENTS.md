@@ -30,6 +30,12 @@ Hebrew (RTL).
   actions carry only an ID of something the main process found itself; never a URL, hash, path or
   descriptor from the window. A new IPC channel goes in `ipc/channels.cjs` with its argument rules.
 - A result the app couldn't check is shown as unchecked, never as fine (see `src/domain/scan-verdict.mjs`).
+- Recovery review (History) lists unresolved operation records by category, state, age and attempt
+  count only, with the unresolved cap (`n/500`) and its fail-closed meaning. The window carries only
+  an ephemeral token the main process issued for a record it found itself — never an operation ID,
+  result, raw error or path. Checking again invokes only the existing read-only `operationStatus`
+  query (one record, or the bounded rotating window); an outcome that cannot be established stays
+  unresolved. There is no mark-success, delete, evict or override path for unresolved records.
 
 ## Structure (renderer, `src/`)
 

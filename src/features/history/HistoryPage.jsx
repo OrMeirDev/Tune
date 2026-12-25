@@ -8,6 +8,7 @@ import { useT } from '../../i18n.js';
 import { fmtDate } from '../../presentation/format.jsx';
 import { ChangeEffect } from '../diagnose/BeforeAfter.jsx';
 import { describeChange } from './describeChange.js';
+import { RecoveryReview } from './RecoveryReview.jsx';
 
 export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) {
   const t = useT();
@@ -47,6 +48,7 @@ export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) 
         </div>
         <p className="dmeta" style={{ padding: '0 16px 12px' }}>{t('hs.reportNote')}</p>
       </section>
+      <RecoveryReview busy={busy} />
       <section className="panel">
         {items.length === 0 && <div className="center-msg">{t('hs.empty')}</div>}
         {items.map((h, i) => (

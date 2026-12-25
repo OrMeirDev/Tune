@@ -35,35 +35,51 @@ function createOperationStore({ file, now = () => new Date().toISOString(), uuid
     Object.assign(found, changes); write(rows);
     return found;
   }
-  async function recoverOnce(query) {
-    // Rotate the window: least-attempted pending rows first (never-attempted
-    // before retried, stable order otherwise), so unanswerable rows cannot
-    // block later ones forever. Attempts persist before querying, so
-    // rotation survives a restart mid-recovery.
+  // The one place a status answer may change a record. Anything that does
+  // not exactly match this record (id, category, a known state, and a real
+  // result for a finished state) changes nothing: unknown stays unknown.
+  async function applyAnswer(row, query) {
+    let answer;
+    try { answer = await query(row.id); } catch { return; }
+    const d = answer?.ok === true && answer.data;
+    if (!d || d.id !== row.id || d.op !== row.op || !STATES.has(d.state)) return;
+    const current = read().find(r => r.id === row.id);
+    if (!current || !UNRESOLVED.has(current.state)) return;
+    if (['completed', 'failed'].includes(d.state) && (!d.result || typeof d.result.ok !== 'boolean' || d.result.ok !== (d.state === 'completed') || uncertain(d.result))) return;
+    update(row.id, { state: d.state, ...(d.result ? { result: d.result } : {}), ...(d.finishedAt ? { finishedAt: d.finishedAt } : {}) });
+  }
+  async function recoverOnce(query, targetId = null) {
     const rows = read();
     const allPending = rows.filter(r => UNRESOLVED.has(r.state));
-    // Normalize counters by the minimum before choosing the window: relative
-    // order is preserved, counters cannot saturate at the cap and starve
-    // later rows behind an equally-saturated first window.
-    const minAttempts = allPending.length ? Math.min(...allPending.map(attemptsOf)) : 0;
-    if (minAttempts > 0) for (const row of allPending) row.recoveryAttempts = attemptsOf(row) - minAttempts;
-    const pending = [...allPending]
-      .sort((a, b) => attemptsOf(a) - attemptsOf(b)).slice(0, WINDOW);
+    let pending;
+    if (targetId !== null) {
+      // One record the main process itself found (recovery review). A
+      // resolved, missing or malformed target queries nothing.
+      if (!ID.test(targetId)) return rows;
+      pending = allPending.filter(r => r.id === targetId);
+      if (!pending.length) return rows;
+    } else {
+      // Rotate the window: least-attempted pending rows first (never-attempted
+      // before retried, stable order otherwise), so unanswerable rows cannot
+      // block later ones forever. Attempts persist before querying, so
+      // rotation survives a restart mid-recovery.
+      // Normalize counters by the minimum before choosing the window: relative
+      // order is preserved, counters cannot saturate at the cap and starve
+      // later rows behind an equally-saturated first window.
+      const minAttempts = allPending.length ? Math.min(...allPending.map(attemptsOf)) : 0;
+      if (minAttempts > 0) for (const row of allPending) row.recoveryAttempts = attemptsOf(row) - minAttempts;
+      pending = [...allPending]
+        .sort((a, b) => attemptsOf(a) - attemptsOf(b)).slice(0, WINDOW);
+      if (!pending.length && minAttempts > 0) write(rows);
+    }
     if (pending.length) {
       const at = now();
       for (const row of pending) { row.recoveryAttempts = attemptsOf(row) + 1; row.lastRecoveryAt = at; }
+      // Attempts persist before querying; if this write fails nothing is
+      // queried and the record is untouched (fail closed).
       write(rows);
-    } else if (minAttempts > 0) write(rows);
-    for (let i = 0; i < pending.length; i += 4) await Promise.all(pending.slice(i, i + 4).map(async row => {
-      let answer;
-      try { answer = await query(row.id); } catch { return; }
-      const d = answer?.ok && answer.data;
-      if (!d || d.id !== row.id || d.op !== row.op || !STATES.has(d.state)) return;
-      const current = read().find(r => r.id === row.id);
-      if (!current || !UNRESOLVED.has(current.state)) return;
-      if (['completed', 'failed'].includes(d.state) && (!d.result || typeof d.result.ok !== 'boolean')) return;
-      update(row.id, { state: d.state, ...(d.result ? { result: d.result } : {}), ...(d.finishedAt ? { finishedAt: d.finishedAt } : {}) });
-    }));
+    }
+    for (let i = 0; i < pending.length; i += 4) await Promise.all(pending.slice(i, i + 4).map(row => applyAnswer(row, query)));
     return read();
   }
   return {
@@ -72,9 +88,9 @@ function createOperationStore({ file, now = () => new Date().toISOString(), uuid
       const rows = read(), unresolved = rows.filter(r => UNRESOLVED.has(r.state));
       // Existing cap policy (unchanged from #8): resolved rows evict first;
       // unresolved rows are never evicted, and a cap full of unresolved rows
-      // fails closed. There is no operator-resolution flow yet, so unknown
-      // rows keep their slot until recovery confirms an outcome — this is
-      // not recovery closure.
+      // fails closed. Recovery review can only re-ask for status, so unknown
+      // rows keep their slot until recovery confirms an outcome; there is
+      // no operator override, deletion or eviction of unresolved rows.
       if (unresolved.length >= CAP) throw new Error('too many operations without a confirmed result');
       let id = uuid();
       if (!ID.test(id) || rows.some(r => r.id === id)) throw new Error('operation id collision');
@@ -91,7 +107,13 @@ function createOperationStore({ file, now = () => new Date().toISOString(), uuid
       recoverChain = run.catch(() => {});
       return run;
     },
+    // The same serialized status query, aimed at one main-found record.
+    recoverOne(query, id) {
+      const run = recoverChain.then(() => recoverOnce(query, id));
+      recoverChain = run.catch(() => {});
+      return run;
+    },
     read,
   };
 }
-module.exports = { createOperationStore };
+module.exports = { createOperationStore, OPERATION_CAP: CAP, RECOVERY_WINDOW: WINDOW, UNRESOLVED_STATES: [...UNRESOLVED], OPERATION_CATEGORIES: [...OPS], recoveryAttemptsOf: attemptsOf };

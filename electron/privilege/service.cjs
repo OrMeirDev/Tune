@@ -5,6 +5,7 @@ const { PRELUDE, runPS } = require('../infra/powershell.cjs');
 const { adminCall } = require('./admin-session.cjs');
 const { JUNK, OPS_TABLE, STARTUP } = require('./operations.cjs');
 const { pipeCall } = require('./pipe.cjs');
+const { createRecoveryReview, unavailableView } = require('../infra/recovery-review.cjs');
 const { runElevated } = require('./elevated.cjs');
 
 // Tune Service (service/TuneService.cs) runs the same operations as LocalSystem, so once it is
@@ -15,7 +16,25 @@ const SERVICE_VERSION = require('./service-version.cjs');
 const PIPE = 'TuneService';
 let operationStore = null;
 let recovering = null;
-const setOperationStore = store => { operationStore = store; };
+let recoveryReview = null;
+const setOperationStore = store => {
+  operationStore = store;
+  // Recovery review re-asks only through the existing read-only
+  // operationStatus query below; a service that is not this app's version
+  // establishes nothing and every record stays unresolved.
+  recoveryReview = createRecoveryReview({
+    store,
+    reconcile: async (operationId) => {
+      // Not this app's service: nothing can be established. Throwing is
+      // caught by the review controller and shown as "could not check";
+      // the raw reason never crosses to the window.
+      if ((await serviceCompat()).state !== 'current') throw new Error('status query unavailable');
+      const query = id => serviceCall({ op: 'operationStatus', operationId: id }, { timeoutMs: 2000 });
+      if (operationId) await store.recoverOne(query, operationId);
+      else await store.recover(query);
+    },
+  });
+};
 
 // ops.ps1 for the service: the request arrives as base64 JSON; progress and the result go to stdout.
 const serviceOpsScript = () => `param([string]$Request)
@@ -107,6 +126,17 @@ async function operationHistory(history = []) {
   }
   return operationHistoryView(history);
 }
+
+// Recovery review (History): a safe listing of unresolved records and a
+// bounded re-ask for their recorded status. No operation is run, marked,
+// deleted or evicted here; see infra/recovery-review.cjs.
+const operationRecoveryView = () => (recoveryReview ? recoveryReview.view() : unavailableView());
+const operationRecoveryReconcile = (token) => (recoveryReview
+  ? recoveryReview.reconcileOne(token)
+  : Promise.resolve({ ok: false, outcome: 'unavailable', view: unavailableView() }));
+const operationRecoveryReconcileAll = () => (recoveryReview
+  ? recoveryReview.reconcileAll()
+  : Promise.resolve({ ok: false, outcome: 'unavailable', resolved: 0, view: unavailableView() }));
 
 // For Settings: whether the service is installed and running, its version, and whether it is this
 // app's (only then does it run changes; anything else is offered as an update).
@@ -290,6 +320,6 @@ $result = 'removed'`;
 const uninstallService = () => runElevated(uninstallScript());
 
 module.exports = {
-  SERVICE_VERSION, serviceOpsScript, serviceCall, serviceCompat, privileged, serviceStatus, setOperationStore, operationHistory, operationHistoryView, installService, uninstallService,
+  SERVICE_VERSION, serviceOpsScript, serviceCall, serviceCompat, privileged, serviceStatus, setOperationStore, operationHistory, operationHistoryView, operationRecoveryView, operationRecoveryReconcile, operationRecoveryReconcileAll, installService, uninstallService,
   bundledManifest, validManifest, installScript, uninstallScript,
 };
