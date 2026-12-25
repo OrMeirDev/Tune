@@ -5,9 +5,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { errText } from '../presentation/format.jsx';
+import { runActionWithReload } from '../domain/scan-races.mjs';
 
 export function useOperations({ t, service, adminUntil, setAdminUntil, setMsg }) {
   const [busy, setBusy] = useState(null);
+  // Reload error from the last action, distinct from the action's own result:
+  // the action may have succeeded while its rescan failed.
+  const [reloadError, setReloadError] = useState(null);
   const [prog, setProg] = useState({});
   const inFlight = useRef(false);
 
@@ -24,19 +28,27 @@ export function useOperations({ t, service, adminUntil, setAdminUntil, setMsg })
     setMsg(null);
     const prompt = admin && !(service?.running && service.current) && adminUntil - Date.now() < 4000;
     setProg((m) => ({ ...m, [key]: prompt ? { phase: 'auth' } : null }));
-    let r;
-    try { r = await fn(); }
-    catch { r = { ok: false, error: 'no answer in time', code: 'noAnswer' }; }
-    finally {
+    // The lock is held through the post-action reload (done may return
+    // { text, reload }): buttons stay disabled until the rescan settles, so a
+    // second click cannot re-run the action against pre-rescan data. A reload
+    // failure does not turn the action into a failure; the scan sources record
+    // the failed check instead.
+    let r; let text = null; let reloadErr = null;
+    setReloadError(null);
+    try {
+      ({ r, text, reloadError: reloadErr } = await runActionWithReload(fn, done));
+      if (reloadErr) setReloadError(reloadErr?.message || String(reloadErr));
+    } finally {
       inFlight.current = false;
       setBusy(null);
       setProg((m) => ({ ...m, [key]: null }));
     }
     if (admin || r?.adminUntil) Promise.resolve().then(() => api.adminStatus()).then(setAdminUntil).catch(() => {});
     if (!r?.ok) setMsg({ kind: 'err', text: r?.code === 'noAnswer' ? t('err.noAnswer') : errText(r?.error, t) });
-    else if (done && !r.cancelled) setMsg({ kind: 'info', text: done(r.data) });
+    else if (reloadErr) setMsg({ kind: 'err', text: `${text ?? ''} ${errText(reloadErr?.message || reloadErr, t)}`.trim() });
+    else if (text != null) setMsg({ kind: 'info', text });
     return r;
   };
 
-  return { busy, prog, act, lockWhile };
+  return { busy, prog, act, lockWhile, reloadError };
 }

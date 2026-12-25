@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Download, RotateCcw, ShieldCheck, Undo2 } from 'lucide-react';
 import { driverOutcome } from '../../domain/driver-outcome.mjs';
+import { restoreOutcome } from '../../domain/restore-outcome.mjs';
 import { api } from '../../api.js';
 import { useT } from '../../i18n.js';
 import { fmtDate } from '../../presentation/format.jsx';
@@ -58,6 +59,7 @@ export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) 
               {[].concat(h.detail.results || h.detail.result?.data?.results || []).map((r, j) => <div key={r.id || j} className="dmeta">{r.title || r.id}: {t(`h.driver.${driverOutcome(r.code)}`)}</div>)}
               {h.detail.result?.error && <div className="dmeta">{h.detail.result.error}</div>}
               {h.detail.result?.data?.reboot && <div className="dmeta">{t('h.reboot')}</div>}
+              {restoreOutcome(h) && <div className="dmeta">{t(`h.restoreOutcome.${restoreOutcome(h)}`)}</div>}
               <ChangeEffect change={effects.get(h.id || `${h.action}|${h.at}`)} />
             </div>
             <span />

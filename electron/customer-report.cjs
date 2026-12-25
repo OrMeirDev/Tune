@@ -31,6 +31,9 @@ const labels = {
     metrics: { diskFreeBytes: 'Drive free space', restCpuLoad: 'CPU load at rest', restCpuTempC: 'CPU temperature at rest', restRamUsedBytes: 'Memory in use at rest', bootToDesktopMs: 'Windows startup to desktop', bootAfterLogonMs: 'Desktop until ready' },
     actions: { clean: 'Cleanup', startup: 'Startup setting changed', startupOn: 'Startup entry enabled', startupOff: 'Startup entry disabled', setting: 'Windows setting changed', power: 'Power plan changed', gamemode: 'Game Mode changed', hags: 'GPU scheduling changed', drivers: 'Driver installation recorded', enable: 'Device enable recorded', service: 'Background service change', serviceOperation: 'Service operation recorded', gpu: 'Official installer download recorded', bios: 'BIOS file download recorded', restore: 'Restore-point request recorded', other: 'Other recorded activity' },
     operation: { running: 'Running — not confirmed', completed: 'Recorded as completed', failed: 'Recorded as failed', unknown: 'Result unknown', interrupted: 'Interrupted — not confirmed' },
+    drivers: { installed: 'installed', partial: 'partially installed', failed: 'failed', aborted: 'aborted', unknown: 'outcome unknown' },
+    restore: { created: 'A new restore point was created before this change', recent: 'A verified recent restore point existed before this change', unavailable: 'No restore point was available for this change', unknown: 'Restore-point outcome unknown' },
+    reboot: 'A restart was recorded as required', skipped: 'Some items were skipped', adminFailed: 'An administrator step failed',
     methods: { fileSystem: 'File-system reading', windowsBootLog: 'Windows startup event log', restSampling: 'At-rest sampling' }, gb: 'GB', seconds: 's', points: 'pp',
   },
   he: {
@@ -49,6 +52,9 @@ const labels = {
     metrics: { diskFreeBytes: 'שטח פנוי בכונן', restCpuLoad: 'עומס מעבד במנוחה', restCpuTempC: 'טמפרטורת מעבד במנוחה', restRamUsedBytes: 'זיכרון בשימוש במנוחה', bootToDesktopMs: 'אתחול Windows עד שולחן העבודה', bootAfterLogonMs: 'משולחן העבודה עד למוכנות' },
     actions: { clean: 'ניקוי קבצים', startup: 'שינוי הגדרת אתחול יישום', startupOn: 'הפעלת יישום באתחול', startupOff: 'הסרת יישום מהאתחול', setting: 'שינוי הגדרת Windows', power: 'שינוי תוכנית צריכת חשמל', gamemode: 'שינוי מצב משחק', hags: 'שינוי תזמון מעבד גרפי', drivers: 'נרשמה התקנת מנהלי התקנים', enable: 'נרשמה הפעלת התקן', service: 'שינוי שירות הרקע', serviceOperation: 'נרשמה פעולת שירות', gpu: 'נרשמה הורדת מתקין רשמי', bios: 'נרשמה הורדת קובץ BIOS', restore: 'נרשמה בקשה לנקודת שחזור', other: 'פעילות אחרת שנרשמה' },
     operation: { running: 'בתהליך — לא אומת', completed: 'נרשם כהושלם', failed: 'נרשם ככשל', unknown: 'תוצאה לא ידועה', interrupted: 'הופסק — לא אומת' },
+    drivers: { installed: 'הותקנו', partial: 'הותקנו חלקית', failed: 'נכשלו', aborted: 'הופסקו', unknown: 'תוצאה לא ידועה' },
+    restore: { created: 'נוצרה נקודת שחזור חדשה לפני השינוי', recent: 'הייתה נקודת שחזור אחרונה מאומתת לפני השינוי', unavailable: 'לא הייתה נקודת שחזור זמינה לשינוי זה', unknown: 'תוצאת נקודת השחזור לא ידועה' },
+    reboot: 'נרשם שנדרש אתחול', skipped: 'חלק מהפריטים דולגו', adminFailed: 'שלב מנהל מערכת נכשל',
     methods: { fileSystem: 'קריאת מערכת קבצים', windowsBootLog: 'יומן אירועי אתחול Windows', restSampling: 'מדידה במנוחה' }, gb: 'GB', seconds: 'שנ׳', points: 'נק׳ %',
   },
 };
@@ -81,14 +87,69 @@ function normalizedRecord(r) {
     phase: ['before','after'].includes(r.phase) ? r.phase : null };
 }
 
+const DRIVER_CODE = new Map([[2, 'installed'], [3, 'partial'], [4, 'failed'], [5, 'aborted']]);
+const OPS = ['drivers', 'enable', 'clean', 'startup', 'hags', 'restore'];
+const plain = (v) => v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+const cappedStr = (v, max) => typeof v === 'string' && v.length <= max ? v : null;
+
 function normalizedAction(a) {
-  if (!a || !Number.isFinite(time(a.at)) || typeof a.action !== 'string') return null;
+  if (!plain(a) || !Number.isFinite(time(a.at)) || typeof a.action !== 'string' || a.action.length > 64) return null;
   const action = ACTIONS.includes(a.action) ? a.action : 'other';
-  const d = a.detail && typeof a.detail === 'object' ? a.detail : {};
-  const operationState = d.operationState == null ? null : OUTCOMES.includes(d.operationState) ? d.operationState : 'unknown';
-  // Only fixed categorical information is carried forward; no arbitrary detail strings or IDs rendered.
-  return { action, at: iso(time(a.at)), id: typeof a.id === 'string' && a.id.length <= 128 ? a.id : null,
-    detail: { key: ['power', 'gamemode', 'hags'].includes(d.key) ? d.key : null, enabled: typeof d.enabled === 'boolean' ? d.enabled : null, operationState, failed: d.result?.ok === false } };
+  const d = plain(a.detail) || {};
+  // Actual producer shapes at #8:
+  // - recorded history (ipc/channels.cjs): drivers detail {items,reboot,restore,results[{id,title,code}]},
+  //   clean {cats,freed}, restore {} (recorded only when result.data==='created'), startup {name,enabled}.
+  // - recovered journal (privilege/service.cjs operationHistoryView): action 'serviceOperation',
+  //   detail {operationId, op, operationState, result:{ok,data,error?,code?}|null}; data for drivers is
+  //   {results,restore,reboot}, clean {freed,skipped,busy,adminError?}, restore data==='created'.
+  const op = OPS.includes(d.op) ? d.op : null;
+  const result = 'result' in d ? plain(d.result) : null;
+  const resultMalformed = 'result' in d && d.result != null && (!result || typeof result.ok !== 'boolean');
+  const data = result ? result.data : undefined;
+  const dataObj = plain(data);
+  const pick = (key) => d[key] !== undefined ? d[key] : dataObj ? dataObj[key] : undefined;
+  let operationState = d.operationState == null ? null : OUTCOMES.includes(d.operationState) ? d.operationState : 'unknown';
+  if (!operationState && result && typeof result.ok === 'boolean') operationState = result.ok ? 'completed' : 'failed';
+  if (resultMalformed) operationState = 'unknown';
+  // Categorical outcome counts only; own numeric Map so prototype keys never map. Fail closed:
+  // malformed/empty/over-limit results count as unknown, never as confirmed success.
+  const rawResults = pick('results');
+  const driverCounts = { installed: 0, partial: 0, failed: 0, aborted: 0, unknown: 0 };
+  let hasDriverResults = false;
+  if (rawResults !== undefined) {
+    hasDriverResults = true;
+    if (!Array.isArray(rawResults) || rawResults.length === 0) driverCounts.unknown++;
+    else {
+      if (rawResults.length > 500) driverCounts.unknown++;
+      for (const r of rawResults.slice(0, 500)) {
+        const code = plain(r) && Number.isInteger(r.code) ? r.code : null;
+        driverCounts[code !== null && DRIVER_CODE.has(code) ? DRIVER_CODE.get(code) : 'unknown']++;
+      }
+    }
+  } else if (op === 'drivers' || action === 'drivers') {
+    // A driver operation with no per-driver results cannot be confirmed.
+    if (operationState === 'completed' || resultMalformed) { hasDriverResults = true; driverCounts.unknown++; }
+  }
+  const rawRestore = pick('restore');
+  let restore = ['created', 'recent', 'unavailable'].includes(rawRestore) ? rawRestore
+    : rawRestore == null ? null : 'unknown';
+  // Manual restore: recorded/recovered only on exact producer success value.
+  if (restore == null && (action === 'restore' || op === 'restore')) {
+    if (data === 'created' && result?.ok === true) restore = 'created';
+    else if (action === 'restore' && !('result' in d)) restore = 'created'; // channels records only then
+    else if (op === 'restore' && operationState === 'completed') restore = 'unknown';
+  }
+  const skippedRaw = pick('skipped');
+  const adminRaw = pick('adminError');
+  return { action, at: iso(time(a.at)), id: cappedStr(a.id, 128),
+    detail: { key: ['power', 'gamemode', 'hags'].includes(d.key) ? d.key : op === 'hags' ? 'hags' : null,
+      enabled: typeof d.enabled === 'boolean' ? d.enabled : null, operationState, op,
+      malformed: resultMalformed,
+      failed: result?.ok === false || (hasDriverResults && driverCounts.installed + driverCounts.partial === 0 && driverCounts.failed + driverCounts.aborted > 0),
+      driverCounts: hasDriverResults ? driverCounts : null, restore,
+      reboot: pick('reboot') === true,
+      skipped: number(skippedRaw) && skippedRaw > 0 && skippedRaw <= 1e9,
+      adminFailed: typeof adminRaw === 'string' && adminRaw.length > 0 && adminRaw.length <= 4096 } };
 }
 
 const reading = (r) => r ? {
@@ -112,7 +173,7 @@ function modelResult(r, a, records, actions, from, to) {
   let state = STATES.includes(r.state) ? r.state : 'notMeasured';
   let reason = r.reason || null;
   const observed = ['better', 'worse', 'same'].includes(state);
-  if (a.detail.failed || (a.detail.operationState && a.detail.operationState !== 'completed')) {
+  if (a.detail.failed || a.detail.malformed || a.detail.adminFailed || (a.detail.driverCounts && a.detail.driverCounts.failed + a.detail.driverCounts.aborted + a.detail.driverCounts.partial + a.detail.driverCounts.unknown > 0) || (a.detail.operationState && a.detail.operationState !== 'completed')) {
     state = 'notConfirmed'; reason = null;
   } else if (state === 'notComparable' && (!r.before || !r.after) && r.reason === 'differentMetric') {
     // Original policy reports differentMetric for a missing half of a paired cleanup.
@@ -167,8 +228,8 @@ function buildCustomerReport({ actions = [], records = [], generatedAt = new Dat
   const to = time(generatedAt);
   if (!Number.isFinite(to)) throw new TypeError('invalid report time');
   const from = to - DAY;
-  const inputActions = Array.isArray(actions) ? actions : [];
-  const inputRecords = Array.isArray(records) ? records : [];
+  const inputActions = Array.isArray(actions) ? actions.slice(0, 2000) : [];
+  const inputRecords = Array.isArray(records) ? records.slice(0, 20000) : [];
   // Do not truncate history before calling actionComparisons; older/other activities can bound
   // a selected action. Restrict all displayed measurements to the stated 24-hour time window.
   const validActions = inputActions.map(normalizedAction).filter(Boolean);
@@ -181,18 +242,19 @@ function buildCustomerReport({ actions = [], records = [], generatedAt = new Dat
   const effects = new Map(targets.map((x, i) => [x, raw[i]]));
   const output = history.filter(a => time(a.at) >= from).map(a => {
     const c = effects.get(a);
-    const name = a.action === 'startup' && a.detail.enabled != null ? a.detail.enabled ? 'startupOn' : 'startupOff'
+    const name = a.action === 'serviceOperation' && a.detail.op ? (a.detail.op === 'hags' ? 'hags' : a.detail.op)
+      : a.action === 'startup' && a.detail.enabled != null ? a.detail.enabled ? 'startupOn' : 'startupOff'
       : a.action === 'setting' && a.detail.key ? a.detail.key : a.action;
-    const confirmed = !a.detail.failed && (!a.detail.operationState || a.detail.operationState === 'completed');
+    const confirmed = !a.detail.failed && !a.detail.malformed && !a.detail.adminFailed && !(a.detail.driverCounts && a.detail.driverCounts.failed + a.detail.driverCounts.aborted + a.detail.driverCounts.partial + a.detail.driverCounts.unknown > 0) && (!a.detail.operationState || a.detail.operationState === 'completed');
     const results = c?.results?.map(r => modelResult(r, a, scoped, history, from, to)) || [];
     const state = results.length ? null : confirmed ? 'notMeasured' : 'notConfirmed';
-    return { name, at: a.at, operationState: a.detail.failed ? 'failed' : a.detail.operationState, state,
+    return { name, at: a.at, operationState: a.detail.failed ? 'failed' : a.detail.operationState, state, driverCounts: a.detail.driverCounts, restore: a.detail.restore, reboot: a.detail.reboot, skipped: a.detail.skipped, adminFailed: a.detail.adminFailed,
       note: confirmed ? c?.note || null : null, results };
   });
   const latest = latestByMetric(scoped);
   return { from: iso(from), to: iso(to), generatedAt: iso(to), actions: output,
     latest: Object.keys(METRICS).map(metric => ({ metric, reading: reading(latest[metric]) })),
-    omitted: inputActions.length - validActions.length + inputRecords.length - validRecords.length };
+    omitted: (Array.isArray(actions) ? actions.length : 0) - validActions.length + (Array.isArray(records) ? records.length : 0) - validRecords.length };
 }
 
 // HTML is static, without imports, script, forms, external links or any raw hardware/user text.
@@ -232,6 +294,11 @@ function customerReport(input, lang = 'en') {
   const headings = '<thead><tr>' + [t.metric,t.before,t.after,t.outcome].map(x=>'<th scope="col">'+esc(x)+'</th>').join('') + '</tr></thead>';
   const activities = model.actions.length ? model.actions.map(a => '<article class="activity"><h3>' + esc(t.actions[a.name] || t.actions.other) + '</h3>'
     + '<small>' + ltr(a.at) + (a.operationState ? ' · ' + esc(t.operation[a.operationState]) : '') + '</small>'
+    + (a.driverCounts ? '<small>' + Object.entries(a.driverCounts).filter(([, n]) => n > 0).map(([k, n]) => ltr(n) + ' ' + esc(t.drivers[k])).join(' · ') + '</small>' : '')
+    + (a.restore ? '<small>' + esc(t.restore[a.restore]) + '</small>' : '')
+    + (a.reboot ? '<small>' + esc(t.reboot) + '</small>' : '')
+    + (a.skipped ? '<small>' + esc(t.skipped) + '</small>' : '')
+    + (a.adminFailed ? '<small>' + esc(t.adminFailed) + '</small>' : '')
     + (a.results.length ? '<div class="scroll"><table>' + headings + '<tbody>' + a.results.map(r => resultHtml(r,t)).join('') + '</tbody></table></div>'
       : '<p><strong class="badge neutral">' + esc(t.status[a.state]) + '</strong>' + (a.note ? ' · ' + esc(t.reasons[a.note] || t.reasons.unknownReason) : '') + '</p>') + '</article>').join('')
     : '<p>' + esc(t.noActions) + '</p>';

@@ -148,9 +148,17 @@ const exportCustomerReport = createCustomerReportExporter({
   newId: () => crypto.randomUUID().slice(0, 8),
   showConsent: (options) => dialog.showMessageBox(mainWindow, options),
   choosePath: (options) => dialog.showSaveDialog(mainWindow, options),
-  renderReport: (options) => {
+  renderReport: async (options) => {
+    const before = readHistory();
+    // Bounded recovery first (operationHistory only queries operationStatus for pending rows;
+    // it never executes operations). Then reread history and take the non-executing view, so
+    // the report is one coherent snapshot even if history changed during recovery. On failure
+    // the unrecovered view keeps unknown states unknown rather than presenting them as settled.
+    try { await sys.operationHistory(before); } catch { /* view below stays honest */ }
     const h = readHistory();
-    return measurements().customerReport([...h, ...sys.operationHistoryView(h)], options);
+    let recovered = [];
+    try { recovered = sys.operationHistoryView(h) || []; } catch { recovered = []; }
+    return measurements().customerReport([...h, ...recovered], options);
   },
   writeFile: fs.writeFileSync,
   reveal: (file) => shell.showItemInFolder(file),

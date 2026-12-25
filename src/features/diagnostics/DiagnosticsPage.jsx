@@ -2,6 +2,7 @@
 import React, { useMemo } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useT } from '../../i18n.js';
+import { diagnosticsScore } from '../../domain/diagnostics-score.mjs';
 import { ltr } from '../../presentation/format.jsx';
 import { LiveCpu } from '../sensors/CpuMetrics.jsx';
 import { CenterRow } from './FindingRow.jsx';
@@ -10,14 +11,13 @@ import { GROUPS, centerItems, statusRank } from './findingSelectors.js';
 export function CenterPage({ recs, bios, gpu, junk, startup, live, history, sources, service, onInstallService, onRefresh, onGuide, onBiosGuide, go, ...rowProps }) {
   const t = useT();
   const items = useMemo(() => centerItems({ recs, bios, gpu, junk, startup, live, history, sources }), [recs, bios, gpu, junk, startup, live, history, sources]);
-  const judged = items.filter((i) => i.ok != null);
-  const good = judged.filter((i) => i.ok).length;
+  const score = diagnosticsScore(items);
   return (
     <>
       <header className="page-header">
         <div><h1>{t('cc.title')}</h1><p className="subtitle">{t('cc.subtitle')}</p></div>
         <div className="header-actions">
-          {recs && <div className={`score ${good === judged.length ? 'all' : ''}`} title={t('cc.scoreTitle')}><b>{ltr(`${good}/${judged.length}`)}</b> {t('cc.okCount')}</div>}
+          {recs && <div className={`score ${score.perfect ? 'all' : ''}`} title={t('cc.scoreTitle')}><b>{ltr(`${score.good}/${score.total}`)}</b> {t('cc.okCount')}{score.unchecked > 0 && <span className="warn-text"> · {t('cc.notChecked', { n: score.unchecked })}</span>}</div>}
           <button className="btn-ghost" onClick={onRefresh} disabled={!recs && sources.recs !== 'error'}><RefreshCw size={14} /> {t('pf.refresh')}</button>
         </div>
       </header>

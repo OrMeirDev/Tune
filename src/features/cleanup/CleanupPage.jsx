@@ -4,18 +4,20 @@ import { FolderOpen, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n.js';
 import { fmtGB } from '../../presentation/format.jsx';
+import { actionDisabled, refreshDisabled } from '../../domain/scan-races.mjs';
+import { mergeSelection, requestCleanup } from '../../domain/cleanup-selection.mjs';
 
 export function CleanPage({ junk, failed, onRescan, onClean, busy }) {
   const t = useT();
   const [sel, setSel] = useState({});
-  useEffect(() => { if (junk) setSel(Object.fromEntries(junk.map((c) => [c.key, c.bytes > 0]))); }, [junk]);
+  useEffect(() => { if (junk) setSel((prev) => mergeSelection(prev, junk)); }, [junk]);
   const chosen = (junk || []).filter((c) => sel[c.key] && c.bytes > 0);
   const total = chosen.reduce((s, c) => s + c.bytes, 0);
   return (
     <>
       <header className="page-header">
         <div><h1>{t('cl.title')}</h1><p className="subtitle">{t('cl.subtitle')}</p></div>
-        <button className="btn-ghost" onClick={onRescan} disabled={!!busy}><RefreshCw size={14} /> {t('cl.rescan')}</button>
+        <button className="btn-ghost" onClick={onRescan} disabled={refreshDisabled(busy)}><RefreshCw size={14} /> {t('cl.rescan')}</button>
       </header>
       <section className="panel">
         {failed && <div className="finding warn scan-failed">{t(junk ? 'scan.failedLast' : 'scan.failedNone')}</div>}
@@ -46,7 +48,7 @@ export function CleanPage({ junk, failed, onRescan, onClean, busy }) {
       </section>
       <footer className="action-bar">
         <span className="muted save-where">{t('cl.permanent')}</span>
-        <button className="btn-primary big" disabled={!total || !!busy} onClick={() => window.confirm(t('cl.confirm', { size: fmtGB(total) })) && onClean(chosen)}>
+        <button className="btn-primary big" disabled={!total || actionDisabled(busy, failed)} onClick={() => { const go = requestCleanup(chosen, (sum) => window.confirm(t('cl.confirmDetail', { size: fmtGB(sum.bytes), n: sum.files.toLocaleString(t.locale), cats: sum.keys.map((k) => t(`junk.${k}`)).join(', ') }) + (sum.needsAdmin ? t('cl.confirmAdmin') : ''))); if (go) onClean(go); }}>
           {busy ? <Loader2 size={15} className="spin" /> : <Trash2 size={15} />} {t('cl.clean', { size: total ? fmtGB(total) : '' })}
         </button>
       </footer>

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, BookOpen, Check, HelpCircle, Info, Loader2, RefreshCw } from 'lucide-react';
 import { api } from '../../api.js';
+import { refreshDisabled } from '../../domain/scan-races.mjs';
 import { DetailsDisclosure } from '../../components/DetailsDisclosure.jsx';
 import { ProgressPill } from '../../components/TaskProgress.jsx';
 import { diagnose } from '../../domain/diagnosis.mjs';
@@ -46,7 +47,7 @@ function FindingRow({ f, recs, onAction, busy, prog }) {
   } else if (a?.kind === 'installService') {
     button = <button className="btn-ghost" disabled={!!busy} onClick={() => onAction(a)}>{t('dx.do.installService')}</button>;
   } else if (a?.kind === 'recheck') {
-    button = <button className="btn-ghost" disabled={!!busy} onClick={() => onAction(a)}><RefreshCw size={14} /> {t('dx.recheck')}</button>;
+    button = <button className="btn-ghost" disabled={refreshDisabled(busy)} onClick={() => onAction(a)}><RefreshCw size={14} /> {t('dx.recheck')}</button>;
   }
   return (
     <div className="drow dx-row">
@@ -120,7 +121,7 @@ export function DiagnosePage({ problem, onProblem, recs, gpu, startup, perf, his
       <header className="page-header">
         <div><h1>{t('dx.title')}</h1><p className="subtitle">{t('dx.subtitle')}</p></div>
         <div className="header-actions">
-          <button className="btn-ghost" onClick={recheck} disabled={!problem || !!busy || rechecking}>{rechecking ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} {t('dx.recheck')}</button>
+          <button className="btn-ghost" onClick={recheck} disabled={!problem || refreshDisabled(busy) || rechecking}>{rechecking ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} {t('dx.recheck')}</button>
         </div>
       </header>
       <div className="problem-picker" role="radiogroup" aria-label={t('dx.pick')}>

@@ -14,7 +14,7 @@ import { useT } from '../../i18n.js';
 import { fmtGB, ltr, titleVersion } from '../../presentation/format.jsx';
 import { classIcon } from '../hardware/devicePresentation.js';
 
-export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan, onInstall, onGpu, onBiosDownload, onGuide, onEnable, busy, prog }) {
+export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan, onInstall, onGpu, onBiosDownload, onGuide, onEnable, busy, prog, guard = () => true }) {
   const t = useT();
   const loading = !!scan.running;
   const devByHwid = useMemo(() => {
@@ -74,7 +74,7 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
             <div className="acts">
               {busy === 'bios' ? <ProgressPill p={prog.bios} fallback={t('prog.downloading')} /> : (<>
                 <button className="btn-ghost" onClick={onGuide}><Info size={14} /> {t('up.howInstall')}</button>
-                <button className="icon-btn accent" title={t('up.downloadOfficial')} onClick={onBiosDownload} disabled={!!busy}><Download size={15} /></button>
+                <button className="icon-btn accent" title={t('up.downloadOfficial')} onClick={onBiosDownload} disabled={!!busy || guard(['bios', 'hw'])}><Download size={15} /></button>
               </>)}
             </div>
           </div>
@@ -93,7 +93,7 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
               </div>
               <div className="acts">
                 {busy === u.id || busy === 'all' ? <ProgressPill p={busy === 'all' ? null : prog[busy]} fallback={t(busy === 'all' ? 'prog.updating' : 'prog.installing')} />
-                  : <button className="icon-btn accent" title={t('up.updateOne')} onClick={() => onInstall([u])} disabled={!!busy}><Download size={15} /></button>}
+                  : <button className="icon-btn accent" title={t('up.updateOne')} onClick={() => onInstall([u])} disabled={!!busy || guard(['wu', 'hw'])}><Download size={15} /></button>}
               </div>
             </div>
           );
@@ -109,14 +109,14 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
             </div>
             <div className="acts">
               {busy === g.gpu ? <ProgressPill p={prog[g.gpu]} fallback={t('prog.downloading')} />
-                : <button className="btn-ghost" onClick={() => onGpu(g)} disabled={!!busy} title={t('up.downloadRunTitle')}><Download size={14} /> {t('up.downloadRun')}</button>}
+                : <button className="btn-ghost" onClick={() => onGpu(g)} disabled={!!busy || guard(['gpu', 'hw'])} title={t('up.downloadRunTitle')}><Download size={14} /> {t('up.downloadRun')}</button>}
             </div>
           </div>
         ))}
         {autoDetect.map(g => <div key={g.gpu} className="drow">
           <span className="dicon"><Monitor size={17} /></span>
           <div style={{ minWidth: 0 }}><div className="dname"><bdi>{g.gpu}</bdi></div><div className="dmeta" style={{ whiteSpace: 'normal' }}>{t('up.amdAutoDetect')}</div></div>
-          <div className="acts"><button className="btn-ghost" onClick={() => onGpu(g)} disabled={!!busy}><Download size={14} /> {t('up.amdOpen')}</button></div>
+          <div className="acts"><button className="btn-ghost" onClick={() => onGpu(g)} disabled={!!busy || guard(['gpu', 'hw'])}><Download size={14} /> {t('up.amdOpen')}</button></div>
         </div>)}
         {(gpu || []).filter(g => g.status === 'error').map(g => (
           <div key={g.gpu} className="drow gpu-check-error">
@@ -147,7 +147,7 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
               </div>
               <div className="acts">
                 {busy === p.id ? <ProgressPill p={prog[p.id]} fallback={t('prog.enabling')} />
-                  : p.code === 22 && <button className="btn-ghost" onClick={() => onEnable(p)} disabled={!!busy}>{t('up.enable')}</button>}
+                  : p.code === 22 && <button className="btn-ghost" onClick={() => onEnable(p)} disabled={!!busy || guard(['hw'])}>{t('up.enable')}</button>}
               </div>
             </div>
           );
@@ -156,7 +156,7 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
       <footer className="action-bar">
         <span className="muted save-where"><ShieldCheck size={14} style={{ verticalAlign: -3 }} /> {t('up.restoreNote')}</span>
         {busy === 'all' ? <ProgressPill p={prog.all} fallback={t('prog.installing')} /> : (
-          <button className="btn-primary big" onClick={() => onInstall(wu || [])} disabled={!wu?.length || !!busy}>
+          <button className="btn-primary big" onClick={() => onInstall(wu || [])} disabled={!wu?.length || !!busy || guard(['wu', 'hw'])}>
             <Download size={15} /> {t('up.updateAll', { n: wu?.length || 0 })}
           </button>
         )}

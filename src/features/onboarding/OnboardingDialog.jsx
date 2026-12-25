@@ -47,7 +47,8 @@ export function OnboardingDialog({ settings, onLang, onDecision, onClose }) {
   const chooseOwner = (value) => {
     if (pending.current || value === ownership) return;
     setOwnership(value);
-    setConsent(normalizeOnboarding(null).consent);
+    // Draft only: consent choices survive exploring "customer" and coming
+    // back; confirming a customer device forces sharing off in the domain.
   };
 
   return (

@@ -28,6 +28,7 @@ import { StartupPage } from './features/startup/StartupPage.jsx';
 import { UpdatesPage } from './features/updates/UpdatesPage.jsx';
 import { needsOnboardingPrompt, applyOnboardingDecision } from './domain/onboarding.mjs';
 import { scanVerdict } from './domain/scan-verdict.mjs';
+import { actionGuardDisabled } from './domain/scan-races.mjs';
 import { LangContext, makeT } from './i18n.js';
 
 // Which results each page shows, for the "showing the last scan · updating" label.
@@ -69,10 +70,10 @@ export default function App() {
 
   // The scan results and how they are fetched (app/useScanResults.js).
   const results = useScanResults({ setMsg });
-  const { hw, wu, gpu, bios, sources, scan, junk, startup, perf, recs, fresh, stale, setJunk, setPerf, setRecs, loadJunk, loadStartup, loadPerf, loadRecs, fullScan, showCached } = results;
+  const { hw, wu, gpu, bios, sources, scan, junk, startup, perf, recs, fresh, stale, locked, reloadErrors, setJunk, setPerf, setRecs, loadJunk, loadStartup, loadPerf, loadRecs, fullScan, showCached } = results;
   // Actions that change the system, one at a time (app/useOperations.js), and what each button does
   // (app/useCommands.js).
-  const { busy, prog, act, lockWhile } = useOperations({ t, service, adminUntil, setAdminUntil, setMsg });
+  const { busy, prog, act, lockWhile, reloadError } = useOperations({ t, service, adminUntil, setAdminUntil, setMsg });
   const loadService = useCallback(async () => setService(await api.serviceStatus()), []);
   const {
     installDrivers, gpuInstall, biosDownload, enable, clean, toggle, apply, restorePoint, exportHw,
@@ -155,26 +156,26 @@ export default function App() {
           {(STALE_KEYS[page] || []).some(stale) && <div className="page-context"><span className="stale-chip"><Loader2 size={12} className="spin" /> {t('stale.updating')}</span></div>}
           <UpdateBanner status={appUpdate} />
           <Banner msg={shownMsg} onClose={() => setMsg(null)} />
-          {page === 'updates' && <UpdatesPage hw={hw} wu={wu} gpu={gpu} bios={bios} sources={sources} scan={scan} soundKey={settings?.sound !== false && fresh.wu && !scan.running ? scan.at : null} busy={lockWhile(scan.running)} onScan={fullScan} onInstall={installDrivers} onGpu={gpuInstall} onBiosDownload={biosDownload} onGuide={() => setGuide(true)} onEnable={enable} prog={prog} />}
+          {page === 'updates' && <UpdatesPage hw={hw} wu={wu} gpu={gpu} bios={bios} sources={sources} scan={scan} soundKey={settings?.sound !== false && fresh.wu && !scan.running ? scan.at : null} busy={lockWhile(scan.running)} guard={(keys) => actionGuardDisabled(sources, locked, keys)} onScan={fullScan} onInstall={installDrivers} onGpu={gpuInstall} onBiosDownload={biosDownload} onGuide={() => setGuide(true)} onEnable={enable} prog={prog} />}
           {page === 'hardware' && <HardwarePage hw={hw} onExport={exportHw} />}
           {page === 'diagnose' && (
             <DiagnosePage
               problem={problem} onProblem={setProblem} recs={recs} gpu={gpu} startup={startup} perf={perf} history={history} sources={sources} service={service}
               scanning={scan.running} go={setPage} onApply={apply} onGuide={setSettingGuide} onInstallService={installService}
               onRecheck={() => Promise.all([loadStartup(), loadRecs(), loadPerf()])} onMeasure={measureRest} onExport={exportMeasurements} measured={measured}
-              busy={lockWhile(stale('recs'))} prog={prog}
+              busy={lockWhile(locked('recs') || locked('gpu') || locked('startup'))} prog={prog}
             />
           )}
           {page === 'overview' && <OverviewPage junk={junk} startup={startup} perf={perf} live={live} recs={recs && centerItems({ recs, bios, gpu, junk, startup, live, history, sources })} go={setPage} onProblem={pickProblem} sources={sources} />}
-          {page === 'clean' && <CleanPage junk={junk} failed={sources.junk === 'error'} onRescan={() => { setJunk(null); loadJunk(); }} onClean={clean} busy={lockWhile(stale('junk'))} />}
-          {page === 'startup' && <StartupPage startup={startup} failed={sources.startup === 'error'} onToggle={toggle} busy={lockWhile(stale('startup'))} prog={prog} />}
+          {page === 'clean' && <CleanPage junk={junk} failed={sources.junk === 'error'} onRescan={() => loadJunk()} onClean={clean} busy={lockWhile(locked('junk'))} />}
+          {page === 'startup' && <StartupPage startup={startup} failed={sources.startup === 'error'} onToggle={toggle} busy={lockWhile(locked('startup'))} prog={prog} />}
           {page === 'perf' && <PerfPage perf={perf} live={live} history={history} service={service} onRefresh={() => { setPerf(null); loadPerf(); }} onInstallService={installService} busy={busy} />}
           {page === 'recs' && (
             <CenterPage
               recs={recs} bios={bios} gpu={gpu} junk={junk} startup={startup} live={live} history={history} sources={sources} service={service} go={setPage}
               onInstallService={installService} onRefresh={() => { setRecs(null); loadRecs(); }}
               onApply={apply} onBiosDownload={biosDownload} onBiosGuide={() => (bios?.latest ? setGuide(true) : setPage('updates'))}
-              onGuide={setSettingGuide} busy={lockWhile(stale('recs'))} prog={prog}
+              onGuide={setSettingGuide} busy={lockWhile(['recs', 'gpu', 'bios', 'junk', 'startup'].some(locked))} prog={prog}
             />
           )}
           {page === 'history' && <HistoryPage busy={busy} onRestorePoint={restorePoint} onExportReport={exportCustomerReport} measured={measured} />}

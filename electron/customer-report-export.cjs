@@ -48,7 +48,7 @@ function createCustomerReportExporter({ getSettings, now, newId, showConsent, ch
 
       // Build the existing static, identifier-free report from local history only after consent.
       // A Save As dialog can accept an existing filename; exclusive write must still refuse it.
-      const html = renderReport({ lang, generatedAt: now() });
+      const html = await renderReport({ lang, generatedAt: now() }); // may recover pending operation states first
       try { writeFile(file, html, { encoding: 'utf8', flag: 'wx' }); }
       catch (e) { return { ok: false, error: e?.code === 'EEXIST' ? 'report already exists' : 'report save failed' }; }
       try { reveal(file); } catch { /* the file is already saved */ }

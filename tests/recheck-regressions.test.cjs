@@ -92,14 +92,14 @@ test('R3: failed cleanup and startup scans are "not checked", never healthy', as
   const calls = [];
   global.window = { tune: { junkScan: async () => ({ ok: false, error: 'x' }), startupList: async () => ({ ok: false, error: 'x' }), recommendations: async () => ({ ok: false, error: 'x' }), cacheSet: () => {} } };
   const { useScanResults } = await load('src/app/useScanResults.js', {
-    '^react$': `let i = 0; exports.useState = (v) => { const k = i++; return [v, (x) => globalThis.__calls.push([k, x])]; }; exports.useCallback = (f) => f;`,
+    '^react$': `let i = 0; exports.useState = (v) => { const k = i++; return [v, (x) => globalThis.__calls.push([k, x])]; }; exports.useCallback = (f) => f; exports.useRef = (v) => ({ current: v });`,
   });
   globalThis.__calls = calls;
   const r = useScanResults({ setMsg: () => {} });
   await r.loadJunk(); await r.loadStartup(); await r.loadRecs();
   const set = calls.map(([, x]) => x);
   assert.ok(!set.some((x) => Array.isArray(x) && x.length === 0), 'no failed scan became an empty list');
-  const sources = set.filter((x) => typeof x === 'function').reduce((s, f) => f(s), {});
+  const sources = calls.filter(([k,x]) => k === 4 && typeof x === 'function').map(([,x]) => x).reduce((s, f) => f(s), {});
   assert.deepEqual(sources, { junk: 'error', startup: 'error', recs: 'error' });
 
   // the performance center reads those states

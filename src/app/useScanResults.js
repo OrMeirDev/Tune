@@ -1,98 +1,158 @@
-// Every scan result the pages show, and how they are fetched: the full scan at launch (and on
-// "scan now"), the drivers-only rescan after an install, the per-area reloads, and the last
-// launch's results shown until this launch's own arrive. Also records whether each check of the
-// scan answered (domain/scan-verdict.mjs), so a failed check is never shown as "nothing to update".
-// `setMsg` is the shell's banner, used for a Windows Update failure.
-import { useCallback, useState } from 'react';
+// Every scan result the pages show, and how they are fetched. Records whether
+// each check answered (domain/scan-verdict.mjs) so a failed check is never
+// shown as "nothing to update". Race rules (domain/scan-races.mjs): a whole
+// scan allocates all generations before any await; only the latest generation
+// publishes; refresh-pending disables destructive actions immediately;
+// rejected IPC promises fail closed as failed checks; cached data never
+// overrides a newer fresh result.
+import { useCallback, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { sourcesFrom } from '../domain/scan-verdict.mjs';
+import { combineCheckResults, createScanController, safeCall } from '../domain/scan-races.mjs';
+
+const ALL_KEYS = ['hw', 'wu', 'gpu', 'bios', 'junk', 'startup', 'recs', 'perf'];
 
 export function useScanResults({ setMsg }) {
   const [hw, setHw] = useState(null);
   const [wu, setWu] = useState(null);
   const [gpu, setGpu] = useState(null);
   const [bios, setBios] = useState(null);
-  // Whether each check of the last scan answered (see domain/scan-verdict.mjs).
   const [sources, setSources] = useState({});
   const [scan, setScan] = useState({ running: true, step: 0, total: 3, label: '', at: null });
   const [junk, setJunk] = useState(null);
   const [startup, setStartup] = useState(null);
   const [perf, setPerf] = useState(null);
   const [recs, setRecs] = useState(null);
-
-  // What the page shows came from the last launch until this launch's own result arrives; actions
-  // on that data wait for the fresh result (`stale`). Every fresh result is kept for next time.
   const [fromCache, setFromCache] = useState({});
   const [fresh, setFresh] = useState({});
+  const [pending, setPending] = useState({});
+  const [reloadErrors, setReloadErrors] = useState({});
+
+  const controllerRef = useRef(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createScanController({
+      onPendingChange: (set) => setPending(Object.fromEntries([...set].map((k) => [k, true]))),
+    });
+  }
+  const controller = controllerRef.current;
+  const guard = controller.guard;
+
   const markFresh = useCallback((key, value) => {
     setFresh((f) => ({ ...f, [key]: true }));
     api.cacheSet?.(key, value);
   }, []);
   const stale = (key) => !!fromCache[key] && !fresh[key];
+  const isPending = (key) => !!pending[key];
+  const locked = (key) => stale(key) || isPending(key) || sources[key] === 'error';
 
-  // A failed scan keeps the last answer (or none) and is recorded as not checked; it never becomes an
-  // empty list, which would read as "nothing to clean" / "no startup apps".
-  const checked = useCallback((key, ok) => setSources((s) => ({ ...s, [key]: ok ? 'ok' : 'error' })), []);
-  const loadJunk = useCallback(async () => { const r = await api.junkScan(); if (r.ok) { const v = [].concat(r.data || []); setJunk(v); markFresh('junk', v); } checked('junk', r.ok); }, [markFresh, checked]);
-  const loadStartup = useCallback(async () => { const r = await api.startupList(); if (r.ok) { const v = [].concat(r.data || []); setStartup(v); markFresh('startup', v); } checked('startup', r.ok); }, [markFresh, checked]);
-  const loadPerf = useCallback(async () => { const r = await api.performance(); if (r.ok) setPerf(r.data); }, []);
-  const loadRecs = useCallback(async () => { const r = await api.recommendations(); if (r.ok) { const v = [].concat(r.data || []); setRecs(v); markFresh('recs', v); } checked('recs', r.ok); }, [markFresh, checked]);
+  const checked = useCallback((key, ok, error) => {
+    setSources((s) => ({ ...s, [key]: ok ? 'ok' : 'error' }));
+    setReloadErrors((e) => ({ ...e, [key]: ok ? null : (error || 'check failed') }));
+    if (!ok) setFromCache((c) => { if (!c[key]) return c; const next = { ...c }; delete next[key]; return next; });
+  }, []);
 
-  // Drivers only: after an install, to refresh what is still offered.
+  const loadOne = useCallback(async (key, fetchFn, apply, pre) => {
+    const g = Number.isInteger(pre) ? controller.adopt(key, pre) : controller.begin(key);
+    const r = await safeCall(fetchFn);
+    const current = controller.settle(key, g, { fresh: !!r.ok });
+    if (!current) return r;
+    if (r.ok) { const v = apply(r.data); markFresh(key, v); }
+    checked(key, r.ok, r.error);
+    return r;
+  }, [controller, markFresh, checked]);
+
+  const loadJunk = useCallback((pre) => loadOne('junk', () => api.junkScan(), (d) => { const v = [].concat(d || []); setJunk(v); return v; }, pre), [loadOne]);
+  const loadStartup = useCallback((pre) => loadOne('startup', () => api.startupList(), (d) => { const v = [].concat(d || []); setStartup(v); return v; }, pre), [loadOne]);
+  const loadRecs = useCallback((pre) => loadOne('recs', () => api.recommendations(), (d) => { const v = [].concat(d || []); setRecs(v); return v; }, pre), [loadOne]);
+  const loadPerf = useCallback(async (pre) => {
+    const g = Number.isInteger(pre) ? controller.adopt('perf', pre) : controller.begin('perf');
+    const r = await safeCall(() => api.performance());
+    if (controller.settle('perf', g, { fresh: r.ok === true })) {
+      if (r.ok) setPerf(r.data);
+      checked('perf', r.ok, r.error);
+    }
+    return r;
+  }, [controller, checked]);
+
   const scanDrivers = useCallback(async () => {
-    const h = await api.scanHardware();
-    if (h.ok) { setHw(h.data); markFresh('hw', h.data); }
-    const w = await api.driverUpdates();
-    // a failed check keeps the last answer on screen, marked as not checked
+    const gens = controller.beginAll(['hw', 'wu']);
+    const h = await safeCall(() => api.scanHardware());
+    if (controller.settle('hw', gens.hw, { fresh: !!h.ok })) {
+      if (h.ok) { setHw(h.data); markFresh('hw', h.data); }
+      checked('hw', h.ok, h.error);
+    }
+    const w = await safeCall(() => api.driverUpdates());
+    if (!controller.settle('wu', gens.wu, { fresh: !!w.ok })) return combineCheckResults(h, w);
     if (w.ok) { setWu([].concat(w.data || [])); markFresh('wu', [].concat(w.data || [])); }
-    setSources((s) => ({ ...s, hw: h.ok ? 'ok' : 'error', wu: w.ok ? 'ok' : 'error' }));
-  }, [markFresh]);
+    checked('wu', w.ok, w.error);
+    return combineCheckResults(h, w);
+  }, [controller, markFresh, checked]);
 
-  // Full scan. The optimization pages don't depend on the driver scan, so they load right away,
-  // side by side with it, and can be used while Windows Update is still searching.
-  // Step labels are dictionary keys, so they follow a language change mid-scan.
   const fullScan = useCallback(async () => {
-    const step = (n, label) => setScan((s) => ({ ...s, running: true, step: n, label }));
-    const optimize = Promise.all([loadJunk(), loadStartup(), loadRecs(), loadPerf()]);
+    const epoch = controller.beginScan();
+    const gens = controller.beginAll(ALL_KEYS); // before any await
+    const step = (n, label) => { if (controller.isCurrentScan(epoch)) setScan((s) => ({ ...s, running: true, step: n, label })); };
+    const optimize = Promise.all([loadJunk(gens.junk), loadStartup(gens.startup), loadRecs(gens.recs), loadPerf(gens.perf)]);
     step(1, 'scan.s1');
-    const h = await api.scanHardware();
-    if (h.ok) { setHw(h.data); markFresh('hw', h.data); }
+    const h = await safeCall(() => api.scanHardware());
+    if (controller.settle('hw', gens.hw, { fresh: !!h.ok }) && h.ok) { setHw(h.data); markFresh('hw', h.data); }
     step(2, 'scan.s2');
     const [w, g, b] = await Promise.all([
-      api.driverUpdates(),
-      // the GPUs and the board are the ones the main process' own hardware scan found
-      h.ok ? api.gpuCheck() : Promise.resolve({ ok: false }),
-      h.ok ? api.biosCheck() : Promise.resolve({ ok: false }),
+      safeCall(() => api.driverUpdates()),
+      h.ok ? safeCall(() => api.gpuCheck()) : Promise.resolve({ ok: false }),
+      h.ok ? safeCall(() => api.biosCheck()) : Promise.resolve({ ok: false }),
     ]);
-    // A failed check keeps the last answer on screen (marked as not checked) instead of turning
-    // into "nothing to update".
-    if (w.ok) {
-      setWu([].concat(w.data || [])); markFresh('wu', [].concat(w.data || []));
-      setMsg((m) => (m?.key === 'msg.wuFailed' ? null : m)); // an earlier failure is resolved
-    } else setMsg({ kind: 'err', key: 'msg.wuFailed', vars: { e: w.error } });
-    if (g.ok) { setGpu([].concat(g.data || [])); markFresh('gpu', [].concat(g.data || [])); }
-    if (b.ok) { setBios(b.data); markFresh('bios', b.data); }
-    setSources((s) => ({ ...s, ...sourcesFrom({ hw: h, wu: w, gpu: g, bios: b }) }));
+    if (controller.settle('wu', gens.wu, { fresh: !!w.ok })) {
+      if (w.ok) {
+        setWu([].concat(w.data || [])); markFresh('wu', [].concat(w.data || []));
+        setMsg((m) => (m?.key === 'msg.wuFailed' ? null : m));
+      } else if (controller.isCurrentScan(epoch)) setMsg({ kind: 'err', key: 'msg.wuFailed', vars: { e: w.error } });
+    }
+    if (controller.settle('gpu', gens.gpu, { fresh: !!g.ok }) && g.ok) { setGpu([].concat(g.data || [])); markFresh('gpu', [].concat(g.data || [])); }
+    if (controller.settle('bios', gens.bios, { fresh: !!b.ok }) && b.ok) { setBios(b.data); markFresh('bios', b.data); }
+    const outcomes = sourcesFrom({ hw: h, wu: w, gpu: g, bios: b });
+    setSources((s) => {
+      const next = { ...s };
+      for (const key of ['hw', 'wu', 'gpu', 'bios']) if (guard.isCurrent(key, gens[key])) next[key] = outcomes[key];
+      return next;
+    });
+    setReloadErrors((e) => {
+      const next = { ...e };
+      const errs = { hw: h.error, wu: w.error, gpu: g.error, bios: b.error };
+      for (const key of ['hw', 'wu', 'gpu', 'bios']) if (guard.isCurrent(key, gens[key])) next[key] = outcomes[key] === 'error' ? (errs[key] || 'check failed') : null;
+      return next;
+    });
+    setFromCache((c) => {
+      const next = { ...c };
+      for (const key of ['hw', 'wu', 'gpu', 'bios']) {
+        if (guard.isCurrent(key, gens[key]) && outcomes[key] === 'error') delete next[key];
+      }
+      return next;
+    });
     step(3, 'scan.s3');
     await optimize;
+    if (!controller.isCurrentScan(epoch)) return; // newer scan owns progress/end/cache
     const at = Date.now();
     setScan((s) => ({ ...s, running: false, at }));
     api.cacheSet?.('scanAt', at);
-  }, [loadJunk, loadStartup, loadRecs, loadPerf, markFresh, setMsg]);
+  }, [controller, guard, loadJunk, loadStartup, loadRecs, loadPerf, markFresh, setMsg]);
 
-  // The last launch's results, shown at once; this launch's scan replaces them as they arrive.
   const showCached = useCallback(async () => {
+    const atRequest = guard.snapshot(ALL_KEYS);
     const c = (await api.cacheGet?.().catch(() => null)) || {};
     const keys = {};
-    const use = (key, set) => { if (c[key] != null) { set(c[key]); keys[key] = true; } };
+    const use = (key, set) => {
+      if (c[key] != null && guard.canApplyCached(key, atRequest)) { set(c[key]); keys[key] = true; }
+    };
     use('hw', setHw); use('wu', setWu); use('gpu', setGpu); use('bios', setBios);
     use('junk', setJunk); use('startup', setStartup); use('recs', setRecs);
-    setFromCache(keys);
-    if (c.scanAt) setScan((s) => ({ ...s, at: c.scanAt }));
-  }, []);
+    setFromCache((prev) => ({ ...prev, ...keys }));
+    if (c.scanAt && !guard.hasFresh('wu')) setScan((s) => ({ ...s, at: c.scanAt }));
+  }, [guard]);
 
   return {
     hw, wu, gpu, bios, sources, scan, junk, startup, perf, recs, fresh, stale,
+    pending, isPending, locked, reloadErrors,
     setJunk, setPerf, setRecs,
     loadJunk, loadStartup, loadPerf, loadRecs, scanDrivers, fullScan, showCached,
   };
