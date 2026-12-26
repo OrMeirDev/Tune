@@ -107,3 +107,35 @@ test('signed test fixture permits only a hosted throwaway signing mode and keeps
   assert.equal(args[args.indexOf('--channel')+1],CHANNEL);assert.match(args[args.indexOf('--signParams')+1],/\/sha1 A{40} \/fd SHA256/);
   assert.throws(()=>packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:PRODUCTION_CHANNEL,thumbprint:signer,signedFixture:true}));
 });
+
+
+test('day-eight expired production metadata refuses current, older and pending clients; exact byte renewal restores all three',async t=>{
+  const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+  const {renew}=require('../scripts/velopack-release/refresh-metadata.cjs');
+  const {verifyPackageFile}=require('../electron/updates/manifest.cjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tune-day8-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const bytes=Buffer.from('inert signed full package fixture');
+  const a={...asset,Size:bytes.length,SHA256:crypto.createHash('sha256').update(bytes).digest('hex')};
+  fs.writeFileSync(path.join(dir,a.FileName),bytes);
+  let clock=now,envelope=signProductionAsset(a,priv,pub,clock);
+  const original=envelope;
+  function client(version,pending=null){
+    const statuses=[];let applies=0,downloads=0;
+    const updater=createUpdater({channel:PRODUCTION_CHANNEL,managerFactory:()=>({getAppId:()=>APP_ID,getCurrentVersion:()=>version,
+      checkForUpdatesAsync:async()=>version===a.Version?null:{TargetFullRelease:a,DeltasToTarget:[],IsDowngrade:false},
+      downloadUpdateAsync:async()=>{downloads++;pending=a;},getUpdatePendingRestart:()=>pending,waitExitThenApplyUpdate:()=>{applies++;}}),
+      readManifest:async()=>envelope,verifyDownloaded:p=>verifyPackageFile(dir,p),publicKey:pub,currentVersion:()=>version,now:()=>clock,send:s=>statuses.push(s),applyAfterQuit:async f=>{f();return true;}});
+    return {updater,status:()=>statuses.at(-1).state,applies:()=>applies,downloads:()=>downloads};
+  }
+  const current=client(a.Version),older=client('1.4.2'),ready=client('1.4.2',a);
+  for(const [c,status] of [[current,'none'],[older,'available'],[ready,'ready']]){assert.equal(await c.updater.check(),true);assert.equal(c.status(),status);}
+  clock+=8*86400000;
+  assert.equal(await ready.updater.install(),false,'even a previously verified ready download may not apply expired authorization');
+  assert.equal(await older.updater.download(),false,'an expired old offer may not download');
+  for(const c of [current,older,ready]){assert.equal(await c.updater.check(),false);assert.equal(c.status(),'error');assert.equal(c.applies(),0);assert.equal(c.downloads(),0);}
+  envelope=await renew({prior:original,publicKey:pub,privateKey:priv,packageDir:dir,now:clock});
+  assert.equal(envelope.payload.sha256,original.payload.sha256);assert.equal(envelope.payload.version,original.payload.version);
+  assert.deepEqual(fs.readFileSync(path.join(dir,a.FileName)),bytes);
+  for(const [c,status] of [[current,'none'],[older,'available'],[ready,'ready']]){assert.equal(await c.updater.check(),true);assert.equal(c.status(),status);assert.equal(c.applies(),0);assert.equal(c.downloads(),0);}
+  assert.equal(await ready.updater.install(),true);assert.equal(ready.applies(),1);assert.equal(ready.downloads(),0);
+});
