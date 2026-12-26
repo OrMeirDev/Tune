@@ -12,3 +12,6 @@ electron/privilege/service-manifest.json
 
 # Local unsigned Velopack experiment only
 velopack-poc-output/
+
+# Signed preparation outputs remain private; no automatic publication.
+velopack-prepared-output/

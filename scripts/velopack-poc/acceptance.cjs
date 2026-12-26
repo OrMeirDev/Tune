@@ -236,6 +236,22 @@ async function main(){
     assert.equal(targetService.version,String(targetManifest.version));
     assert.equal(targetService.sha256.toUpperCase(),targetManifest.files['TuneService.exe']);
     await assertProfile(app,historyId,NEXT,targetService);
+    // Rehearse the upstream documented manual Setup repair after the replacement step
+    // leaves current missing. This simulates the interrupted state, not an actual crash
+    // or automatic rollback. No custom service/privileged recovery code is introduced.
+    await closeApp(app,inst);app=null;
+    const interrupted=path.join(fixtureDir,'interrupted-current-backup');
+    fs.renameSync(path.join(instRoot,'current'),interrupted);
+    assert.ok(!fs.existsSync(inst.exe)&&fs.existsSync(path.join(interrupted,'Tune.exe')));
+    assert.deepEqual(serviceSnapshot(),targetService);
+    const repair=Native(nextSetupPath,['--silent','--installto',instRoot]);
+    await until('standalone target repair exits',()=>repair.exitCode!==null,240);
+    assert.equal(repair.exitCode,0); assert.equal(installedVersion(inst.exe),NEXT);
+    app=await openStub(inst);
+    await assertProfile(app,historyId,NEXT,targetService);
+    await closeApp(app,inst);app=null;dpapi('read',marker);
+    app=await openStub(inst);
+    console.log('PASS manual Setup repair of simulated missing current, unchanged profile/DPAPI/service');
     assert.equal((await app.evalJS('window.tune.uninstallService()',240000)).ok,true);
     await until('standalone target explicit service removal',serviceAbsent,120);
     console.log('PASS exact target Setup explicit service consent, bundled version and bytes, then native removal');

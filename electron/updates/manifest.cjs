@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const APP_ID = 'com.tune.optimizer';
 const CHANNEL = 'tune-poc';
+const PRODUCTION_CHANNEL = 'tune-stable';
 const FORMAT = 'tune-velopack-release/1';
 const MAX_PACKAGE = 1_000_000_000;
 const versionParts = version => {
@@ -23,10 +24,10 @@ function isNewer(next, current) {
 function message(p) {
   return Buffer.from(JSON.stringify([p.format, p.appId, p.channel, p.version, p.fileName, p.sha256, p.size, p.issuedAt, p.expiresAt]));
 }
-function verifyManifest(envelope, publicKey, current, now = Date.now()) {
+function verifyManifest(envelope, publicKey, current, now = Date.now(), expectedChannel = CHANNEL) {
   try {
     const p = envelope?.payload;
-    if (!p || Object.keys(p).length !== 9 || p.format !== FORMAT || p.appId !== APP_ID || p.channel !== CHANNEL ||
+    if (!p || Object.keys(p).length !== 9 || p.format !== FORMAT || p.appId !== APP_ID || ![CHANNEL, PRODUCTION_CHANNEL].includes(expectedChannel) || p.channel !== expectedChannel ||
       (!versionParts(current) || (p.version !== current && !isNewer(p.version, current))) || typeof p.fileName !== 'string' ||
       !/^[A-Za-z0-9._-]{1,180}-full\.nupkg$/.test(p.fileName) ||
       typeof p.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.sha256) ||
@@ -71,4 +72,4 @@ async function verifyPackageFile(packagesDir, p) {
   return after.isFile() && before.ino === after.ino && before.mtimeMs === after.mtimeMs &&
     size === p.size && after.size === p.size && hash.digest('hex') === p.sha256;
 }
-module.exports = { APP_ID, CHANNEL, FORMAT, message, verifyManifest, matchesAsset, matchesPending, verifyPackageFile, isNewer };
+module.exports = { APP_ID, CHANNEL, PRODUCTION_CHANNEL, FORMAT, message, verifyManifest, matchesAsset, matchesPending, verifyPackageFile, isNewer };

@@ -1,13 +1,13 @@
 'use strict';
-const { APP_ID, verifyManifest, matchesAsset, matchesPending, isNewer } = require('./manifest.cjs');
+const { APP_ID, CHANNEL, verifyManifest, matchesAsset, matchesPending, isNewer } = require('./manifest.cjs');
 // Main-owned state: renderer IPC supplies no asset, version, hash, path or URL. A check only
 // offers a signed full release. Download/apply are separate deliberate actions; no startup apply.
-function createUpdater({ managerFactory, readManifest, verifyDownloaded, publicKey, currentVersion, send, applyAfterQuit, canApply = () => true, now = Date.now }) {
+function createUpdater({ managerFactory, readManifest, verifyDownloaded, publicKey, currentVersion, send, applyAfterQuit, canApply = () => true, now = Date.now, channel = CHANNEL }) {
   let manager = null, offer = null, busy = false, ready = false;
   const emit = status => { try { send(status); } catch { /* a closed window is not a new state */ } };
   const fail = () => { offer = null; ready = false; emit({ state: 'error' }); };
   const authorize = async () => {
-    const p = verifyManifest(await readManifest(), publicKey, currentVersion(), now());
+    const p = verifyManifest(await readManifest(), publicKey, currentVersion(), now(), channel);
     if (!p) throw new Error('untrusted update metadata');
     return p;
   };
