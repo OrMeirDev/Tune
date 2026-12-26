@@ -1,128 +1,104 @@
-# Publishes a release of Tune the owner asked for (AGENTS.md: publishing needs the owner's explicit
-# go-ahead), on a disposable Windows runner: the unit tests, the build, the check of what is packed,
-# then a GitHub release with the installer and its update files, and the notes from
-# docs/release-notes/v<version>.md. It runs for a pushed tag v<version>, or for a pushed commit whose
-# message asks for it with "[release v<version>]" (where tags can't be pushed from); the tag must match
-# package.json, and a release that already exists is never replaced. For a commit, the tag is created
-# at that commit with the release.
-# A version with a pre-release part (1.4.0-beta.1) becomes a GitHub pre-release: installed copies of
-# a regular release keep updating from the latest regular release (electron-updater skips
-# pre-releases), so only people who download it get it.
-# Publication requires full green CI for this exact commit. The owner explicitly approved
-# unsigned 1.4.1 and 1.4.2; all other versions still require the production certificate.
-name: Release
-
+# Deliberate signed preparation only. Never publishes, tags, uploads, or runs on a push.
+name: Signed release preparation
 on:
-  push:
-    tags: ['v*']
-    branches: ['main', 'claude/**']
-
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact reviewed MAIN commit
+        required: true
+        type: string
+      reviewed_version:
+        description: Exact reviewed package version
+        required: true
+        type: string
+      prepare_only:
+        description: I approve signed local preparation only, not publication
+        required: true
+        type: boolean
+        default: false
 permissions:
-  contents: write
+  contents: read
   actions: read
-
 concurrency:
-  group: release-${{ github.ref }}
+  group: signed-preparation
   cancel-in-progress: false
-
 jobs:
   release:
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[release v') }}
+    if: github.ref == 'refs/heads/main' && inputs.prepare_only == true
     runs-on: windows-latest
     timeout-minutes: 50
+    # Must be separately configured with owner review; no credentials are added by code.
+    environment: tune-production-signing
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v4
-      # This experimental migration is intentionally incapable of release, even if tagged.
-      # Remove only in a separately reviewed production migration, after actual Windows proof.
-      - name: block publication on the Velopack experiment
-        run: node scripts/velopack-poc/blocked-release.cjs
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --no-fund --no-audit
-      - name: the tag is this version, its notes are written, and it isn't released yet
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exact reviewed MAIN commit, version and notes
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
-          MESSAGE: ${{ github.event.head_commit.message }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          REVIEWED_VERSION: ${{ inputs.reviewed_version }}
         run: |
-          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF -like 'refs/tags/*') { $tag = $env:GITHUB_REF_NAME }
-          else { $m = [regex]::Match([string]$env:MESSAGE, '\[release (v[0-9A-Za-z.\-]+)\]'); if (-not $m.Success) { throw 'no [release v<version>] in the commit message' }; $tag = $m.Groups[1].Value }
-          if ("v$v" -ne $tag) { throw "$tag does not match package.json version $v" }
-          if (-not (Test-Path "docs/release-notes/v$v.md")) { throw "no release notes at docs/release-notes/v$v.md" }
-          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -eq 0) { throw "$tag is already released; a release is never replaced" }
-          $global:LASTEXITCODE = 0  # "not found" is what was wanted; the step must not end with it
-          "VERSION=$v" >> $env:GITHUB_ENV
-          "TAG=$tag" >> $env:GITHUB_ENV
-      - name: full Windows CI passed for this exact commit
+          $p = Get-Content package.json -Raw | ConvertFrom-Json
+          if ($env:GITHUB_SHA -ne $env:REVIEWED_SHA -or $env:REVIEWED_SHA -notmatch '^[a-f0-9]{40}$') { throw 'wrong reviewed SHA' }
+          if ($p.version -ne $env:REVIEWED_VERSION -or $p.version -notmatch '^\d+\.\d+\.\d+$') { throw 'wrong stable version' }
+          if (-not (Test-Path "docs/release-notes/v$($p.version).md")) { throw 'missing reviewed release notes' }
+      - name: Full ordinary Windows CI passed on exact MAIN
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci/release-gate.cjs
+      - run: npm ci --no-fund --no-audit
       - run: npm audit --audit-level=moderate
       - run: npm test
-      - name: select approved signing mode and prepare the certificate
+      - run: dotnet tool restore
+      - name: Stage explicitly approved signing inputs
         shell: pwsh
         env:
           CERTIFICATE: ${{ secrets.CSC_LINK }}
           CERT_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          RELEASE_PRIVATE_KEY: ${{ secrets.TUNE_RELEASE_METADATA_PRIVATE_KEY }}
+          RELEASE_PUBLIC_KEY: ${{ vars.TUNE_RELEASE_METADATA_PUBLIC_KEY }}
         run: |
-          # Owner instructions: publish 1.4.1 and 1.4.2 unsigned; later versions still require signing.
-          if ($env:VERSION -in @('1.4.1', '1.4.2')) {
-            'SIGNING_MODE=unsigned' >> $env:GITHUB_ENV
-            Write-Host ('Tune ' + $env:VERSION + ': unsigned publication explicitly approved by the owner.')
-            exit 0
-          }
-          'SIGNING_MODE=signed' >> $env:GITHUB_ENV
-          if (-not $env:CERTIFICATE -or -not $env:CERT_PASSWORD) { throw 'Production signing is not configured. Configure CSC_LINK (base64 PFX) and CSC_KEY_PASSWORD before publishing. Test builds remain available from CI.' }
-          $pfx = Join-Path $env:RUNNER_TEMP 'tune-production-signing.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE))
-          $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfx, $env:CERT_PASSWORD)
-          if (-not $c.HasPrivateKey -or $c.NotAfter -le (Get-Date) -or $c.Subject -eq $c.Issuer) { throw 'A current production certificate with its private key is required; self-signed test certificates cannot publish.' }
-          $publisher = $c.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+          if (-not $env:CERTIFICATE -or -not $env:CERT_PASSWORD -or -not $env:RELEASE_PRIVATE_KEY -or -not $env:RELEASE_PUBLIC_KEY) { throw 'production signing prerequisites are not configured' }
+          $dir = Join-Path $env:RUNNER_TEMP 'tune-signed-preparation'
+          if (Test-Path $dir) { throw 'preparation directory exists' }
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $pfx = Join-Path $dir 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx,[Convert]::FromBase64String($env:CERTIFICATE))
+          $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfx,$env:CERT_PASSWORD)
+          if (-not $c.HasPrivateKey -or $c.NotAfter -le (Get-Date) -or $c.Subject -eq $c.Issuer) { throw 'real production certificate required' }
+          $store = New-Object Security.Cryptography.X509Certificates.X509Store('My','CurrentUser')
+          try { $store.Open('ReadWrite'); $store.Add($c) } finally { $store.Close() }
+          $key = Join-Path $dir 'metadata.key'
+          [IO.File]::WriteAllText($key,$env:RELEASE_PRIVATE_KEY)
+          $config = Join-Path $dir 'config.json'
+          @{mode='production';publicKey=$env:RELEASE_PUBLIC_KEY} | ConvertTo-Json -Compress | Set-Content -LiteralPath $config -Encoding utf8NoBOM
           "CSC_LINK=$pfx" >> $env:GITHUB_ENV
-          "CSC_KEY_PASSWORD=$env:CERT_PASSWORD" >> $env:GITHUB_ENV
+          "TUNE_RELEASE_METADATA_KEY_FILE=$key" >> $env:GITHUB_ENV
           "TUNE_CI_SIGNER=$($c.Thumbprint)" >> $env:GITHUB_ENV
-          "SIGNING_PUBLISHER=$publisher" >> $env:GITHUB_ENV
-          'TUNE_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com' >> $env:GITHUB_ENV
-      - name: build with the production certificate
-        if: ${{ env.SIGNING_MODE == 'signed' }}
-        shell: pwsh
-        run: npm run dist -- --publish never "-c.win.publisherName=$env:SIGNING_PUBLISHER"
-      - name: build the owner-approved unsigned version
-        if: ${{ env.SIGNING_MODE == 'unsigned' }}
-        run: npm run dist -- --publish never
-      - name: verify the unsigned installer, application and service
-        if: ${{ env.SIGNING_MODE == 'unsigned' }}
-        shell: pwsh
-        run: |
-          $paths = @('release/win-unpacked/Tune.exe', 'release/win-unpacked/resources/service/TuneService.exe', "release/Tune-Setup-$env:VERSION.exe")
-          foreach ($path in $paths) {
-            $signature = Get-AuthenticodeSignature -LiteralPath $path
-            if ($signature.Status -ne 'NotSigned') { throw "$path must be unsigned for this approved release; got $($signature.Status)" }
-          }
-      - name: packed contents; development licensing overrides ignored
-        run: node scripts/ci/packaged-check.cjs
-      - name: publish
+      - name: Prepare only (no upload, publish or tag)
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          TUNE_SIGN_TIMESTAMP_URL: 'http://timestamp.digicert.com'
+          TUNE_VELOPACK_RELEASE_PREPARE: '1'
         run: |
-          $files = @(Get-ChildItem release -File | Where-Object { $_.Name -match '^Tune-Setup-.*\.exe(\.blockmap)?$' -or $_.Name -match '^(latest|beta|alpha)\.yml$' } | ForEach-Object FullName)
-          if (-not ($files | Where-Object { $_ -match '\.exe$' })) { throw 'no installer in release/' }
-          $checksums = @($files | ForEach-Object { $hash = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_))" })
-          $checksums | Set-Content -Encoding ascii release/SHA256SUMS.txt
-          $files += (Resolve-Path release/SHA256SUMS.txt).Path
-          $kind = if ($env:VERSION -match '-') { '--prerelease' } else { '--latest' }
-          # a pushed tag is used as it is; otherwise the tag is made at this commit
-          $where = if ($env:GITHUB_REF -like 'refs/tags/*') { '--verify-tag' } else { "--target=$env:GITHUB_SHA" }
-          gh release create $env:TAG --repo $env:GITHUB_REPOSITORY $where --title "$env:VERSION" --notes-file "docs/release-notes/v$env:VERSION.md" $kind @files
-          if ($LASTEXITCODE) { throw "gh release create exited $LASTEXITCODE" }
-      - name: remove the temporary signing file
-        if: ${{ always() }}
+          $config = Join-Path $env:RUNNER_TEMP 'tune-signed-preparation/config.json'
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          npm run dist -- --version $v --production-config $config
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Remove local signing input files from disposable runner
+        if: always()
         shell: pwsh
-        run: Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'tune-production-signing.pfx') -Force -ErrorAction SilentlyContinue
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'tune-signed-preparation'
+          foreach ($file in @('signing.pfx','metadata.key','config.json')) { Remove-Item -LiteralPath (Join-Path $dir $file) -Force -ErrorAction SilentlyContinue }

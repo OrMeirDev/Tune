@@ -1,3 +1,3 @@
 'use strict';
-console.error('Experimental Velopack branch: legacy production dist/release is intentionally blocked. Use only dist:velopack-poc inside a disposable Windows test environment.');
+console.error('Publication held: native recovery/cutover and real signing qualification require separate approval. npm run dist prepares only; no release or tag is created.');
 process.exitCode = 1;

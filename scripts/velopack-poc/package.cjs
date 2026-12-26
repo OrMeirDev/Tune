@@ -66,8 +66,7 @@ async function verifyPackaged(resources, manifest, config = null) {
   assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked', 'node_modules', 'velopack', 'lib', 'native', 'velopack_nodeffi_win_x64_msvc.node')), 'native SDK must be unpacked');
   verifyServiceBundle(path.join(resources, 'service'), manifest);
 }
-async function main() {
-  const argv = process.argv.slice(2);
+async function main(argv = process.argv.slice(2)) {
   if (argv.length !== 4 || argv[0] !== '--version' || !['--fixture-config','--production-config'].includes(argv[2]))
     throw Error('usage: --version <version> --fixture-config|--production-config <runner JSON>');
   const production = argv[2] === '--production-config';
@@ -154,4 +153,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments };
+module.exports = { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };
