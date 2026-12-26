@@ -3,7 +3,7 @@
 // No production feed, signing credential, real driver operation, real customer profile or upload.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const { spawn,execFileSync }=require('node:child_process');
-const { requireDisposable }=require('./package.cjs');
+const { requireDisposable, verifyServiceBundle }=require('./package.cjs');
 const { verifyManifest,verifyPackageFile,APP_ID,CHANNEL }=require('../../electron/updates/manifest.cjs');
 const {wait,until,freePort,devtools,runExe,installedVersion,serviceIdentity,stopInstalled,installedPids}=require('../ci/upgrade-current-check.cjs');
 const BRANCH='refs/heads/experiment/velopack-qa-integrated-20261226';
@@ -223,6 +223,22 @@ async function main(){
     assert.equal(await app.evalJS('window.tune.appVersion()'),NEXT);
     assert.equal((await app.evalJS('window.tune.getSettings()')).lang,'he');
     assert.ok((await app.evalJS('window.tune.getHistory()')).some(h=>h.id===historyId));
+    // The exact standalone target Setup must also opt in to its own matching service.
+    const beforeTargetService=await app.evalJS('window.tune.serviceStatus()');
+    assert.equal(beforeTargetService.installed,false);
+    const asar=await import('@electron/asar');
+    const targetArchive=path.join(instRoot,'current','resources','app.asar');
+    const targetManifest=JSON.parse(asar.extractFile(targetArchive,path.join('electron','privilege','service-manifest.json')).toString());
+    verifyServiceBundle(path.join(instRoot,'current','resources','service'),targetManifest);
+    await go(app,'settings');
+    await button(app,'.setting button.btn-primary','התקן');
+    const targetService=await until('standalone target explicit service install',()=>serviceSnapshot(),180);
+    assert.equal(targetService.version,String(targetManifest.version));
+    assert.equal(targetService.sha256.toUpperCase(),targetManifest.files['TuneService.exe']);
+    await assertProfile(app,historyId,NEXT,targetService);
+    assert.equal((await app.evalJS('window.tune.uninstallService()',240000)).ok,true);
+    await until('standalone target explicit service removal',serviceAbsent,120);
+    console.log('PASS exact target Setup explicit service consent, bundled version and bytes, then native removal');
     await closeApp(app,inst);app=null;dpapi('read',marker);
     const freshUninstall=Native(inst.update,['--silent','uninstall']);
     await until('target uninstall exits',()=>freshUninstall.exitCode!==null,180);

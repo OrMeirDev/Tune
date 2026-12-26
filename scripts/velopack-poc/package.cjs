@@ -55,7 +55,7 @@ async function verifyPackaged(resources, manifest) {
     '/node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node']) assert.ok(files.includes(file), file);
   const bad = files.filter(f => /^\/(licensing|tests|e2e|docs|scripts|service|\.npm-cache)(\/|$)/.test(f));
   assert.deepEqual(bad, [], 'only application assets may be packed');
-  assert.deepEqual(JSON.parse(asar.extractFile(archive, 'electron/privilege/service-manifest.json').toString()), manifest);
+  assert.deepEqual(JSON.parse(asar.extractFile(archive, path.join('electron','privilege','service-manifest.json')).toString()), manifest);
   assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked', 'node_modules', 'velopack', 'lib', 'native', 'velopack_nodeffi_win_x64_msvc.node')), 'native SDK must be unpacked');
   verifyServiceBundle(path.join(resources, 'service'), manifest);
 }
@@ -122,4 +122,4 @@ async function main() {
   console.log('PASS final package service manifest/native module and update asset hash; local unsigned POC only.');
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, packArguments };
+module.exports = { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, packArguments };

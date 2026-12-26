@@ -10,7 +10,7 @@ const { APP_ID, CHANNEL, FORMAT, message, verifyManifest, matchesAsset, matchesP
 const { createUpdater } = require('../electron/updates/controller.cjs');
 const { createInstalledUpdater } = require('../electron/updates/installed.cjs');
 const { signAsset } = require('../scripts/velopack-poc/fixture.cjs');
-const { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, packArguments } = require('../scripts/velopack-poc/package.cjs');
+const { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, packArguments } = require('../scripts/velopack-poc/package.cjs');
 const NOW = Date.now();
 const keys = crypto.generateKeyPairSync('ed25519');
 const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' });
@@ -237,4 +237,29 @@ test('canceled quit keeps update ready and releases the IPC lock; native apply i
   assert.equal(f.statuses.at(-1).state,'ready');
   allowQuit=true;
   assert.equal(await f.updater.install(),true); assert.equal(f.counts().applies,1);
+});
+
+test('real ASAR packaging verification reads native paths and rejects mismatched manifest or service bytes', async () => {
+  const asar = await import('@electron/asar');
+  const root=temp(), stage=path.join(root,'stage'), resources=path.join(root,'resources');
+  try {
+    const service=path.join(resources,'service');
+    fs.mkdirSync(service,{recursive:true});
+    const content=Buffer.from('inert service fixture');
+    fs.writeFileSync(path.join(service,'TuneService.exe'),content);
+    const manifest={version:require('../electron/privilege/service-version.cjs'),files:{'TuneService.exe':crypto.createHash('sha256').update(content).digest('hex').toUpperCase()}};
+    for(const [relative,value] of [
+      ['electron/bootstrap.cjs','inert'],['electron/main.cjs','inert'],
+      ['electron/updates/poc-config.cjs','inert'],['electron/privilege/service-manifest.json',JSON.stringify(manifest)],
+      ['dist/index.html','inert'],['package.json','{}'],['node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node','inert'],
+    ]) {
+      const file=path.join(stage,...relative.split('/'));
+      fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,value);
+    }
+    await asar.createPackageWithOptions(stage,path.join(resources,'app.asar'),{unpack:'**/*.node'});
+    await verifyPackaged(resources,manifest);
+    await assert.rejects(verifyPackaged(resources,{...manifest,version:'wrong'}));
+    fs.writeFileSync(path.join(service,'TuneService.exe'),'tampered');
+    await assert.rejects(verifyPackaged(resources,manifest),/service bytes changed/);
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
 });
