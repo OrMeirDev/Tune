@@ -11,6 +11,13 @@ const { setup, pc, DAY, clock, idemKey } = require('./helpers.cjs');
 
 const INTENT_TTL = 60_000;
 const offer = { planId: 'tune-pro', amountMinor: 1234, currency: 'USD', periodMs: DAY };
+// setup() closes these handles before its main store and temporary directory. Registering
+// independent t.after hooks runs those later, which leaves Windows SQLite files locked.
+function openFixtureStore(env) {
+  const store = openStore(env.file);
+  env.defer(() => store.close());
+  return store;
+}
 async function fixture(t, enabled = true, config = {}) {
   const adapter = syntheticBilling(crypto.randomBytes(32));
   const now = clock();
@@ -138,8 +145,7 @@ test('additive v1 migration leaves manual licenses intact', t => {
   assert.equal(old.result, 'ok');
   const db = env.sql();
   db.exec('DROP TABLE billing_events; DROP TABLE billing_payments; DROP TABLE billing_checkouts; PRAGMA user_version = 1;');
-  const migrated = openStore(env.file);
-  t.after(() => migrated.close());
+  const migrated = openFixtureStore(env);
   assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
   assert.equal(migrated.getLicense(old.licenseId).expiresAt, old.licenseExpiresAt);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billing_checkouts').get().n, 0);
@@ -169,8 +175,7 @@ test('pending cap across service instances, expiry, and creation rate limit pres
   assert.equal(b.result, 'ok');
   assert.equal((await f.makeCheckout()).result, 'rate_limited');
   assert.equal((await f.makeCheckout(f.alice, key)).checkoutId, a.checkoutId);
-  const secondStore = openStore(f.env.file);
-  t.after(() => secondStore.close());
+  const secondStore = openFixtureStore(f.env);
   const second = createService({ store: secondStore, keys: f.env.keys, now: f.now,
     billing: { adapter: f.adapter, catalogue: [offer], intentTtlMs: INTENT_TTL, maxPendingPerOwner: 2, creationLimit: { max: 3, windowMs: 120_000 } } });
   assert.equal(second.checkout({ ownerToken: f.alice, planId: offer.planId, idempotencyKey: idemKey() }).result, 'rate_limited');
@@ -192,8 +197,7 @@ test('offer amount and fixed period stay immutable across catalogue changes; tim
   f.now.advance(123);
   const key = idemKey();
   const a = await f.makeCheckout(f.alice, key);
-  const secondStore = openStore(f.env.file);
-  t.after(() => secondStore.close());
+  const secondStore = openFixtureStore(f.env);
   const second = createService({ store: secondStore, keys: f.env.keys, now: f.now,
     billing: { adapter: f.adapter, catalogue: [{ ...offer, amountMinor: 999, periodMs: 2 * DAY }], intentTtlMs: INTENT_TTL * 2, maxPendingPerOwner: 2, creationLimit: { max: 3, windowMs: 120_000 } } });
   assert.deepEqual(second.checkout({ ownerToken: f.alice, planId: offer.planId, idempotencyKey: key }), { ...a, replayed: true });
