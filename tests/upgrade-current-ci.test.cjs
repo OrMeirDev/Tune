@@ -1,0 +1,81 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { requireDisposable, rehearsalVersion, rehearsalPackage, feedConfig, feedServer, OLD, NEXT, FEED, OUTPUT } = require('../scripts/ci/upgrade-current-check.cjs');
+const { REQUIRED } = require('../scripts/ci/release-gate.cjs');
+
+test('current-upgrade harness refuses desktops and self-hosted or non-Windows CI', () => {
+  const fixture = { CI: 'true', GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', RUNNER_OS: 'Windows' };
+  assert.doesNotThrow(() => requireDisposable(fixture, 'win32'));
+  for (const patch of [{ CI: 'false' }, { GITHUB_ACTIONS: 'false' }, { RUNNER_ENVIRONMENT: 'self-hosted' },
+    { RUNNER_ENVIRONMENT: undefined }, { RUNNER_OS: 'Linux' }]) {
+    assert.throws(() => requireDisposable({ ...fixture, ...patch }, 'win32'), /disposable/);
+  }
+  assert.throws(() => requireDisposable(fixture, 'linux'), /disposable/);
+});
+
+test('rehearsal version/feed/output never mutate the production package', () => {
+  const pkg = require('../package.json');
+  const before = JSON.stringify(pkg);
+  const next = rehearsalPackage(pkg);
+  assert.equal(JSON.stringify(pkg), before);
+  assert.equal(pkg.build.publish[0].provider, 'github');
+  assert.equal(pkg.build.directories.output, 'release');
+  assert.equal(next.version, NEXT);
+  assert.equal(next.build.directories.output, OUTPUT);
+  assert.deepEqual(next.build.publish, [{ provider: 'generic', url: FEED, useMultipleRangeRequest: false }]);
+  assert.equal(next.build.appId, pkg.build.appId);
+  assert.deepEqual(next.build.nsis, pkg.build.nsis);
+  const cache = 'tune-ci-updater-11111111-1111-4111-8111-111111111111';
+  assert.match(feedConfig(cache), /^provider: generic\nurl: http:\/\/127\.0\.0\.1:/);
+  assert.ok(feedConfig(cache).includes('updaterCacheDirName: ' + cache));
+  assert.throws(() => feedConfig('tune-updater'), /match/);
+  assert.equal(rehearsalVersion(OLD), '1.4.3');
+  assert.equal(rehearsalVersion('1.4.3-beta.1'), '1.4.3');
+  assert.equal(rehearsalVersion('2.0.0'), '2.0.0');
+  assert.throws(() => rehearsalVersion('not-a-version'), /invalid source version/);
+});
+
+test('loopback feed serves exact update files and cache-busting query only, no arbitrary paths', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tune-ci-feed-'));
+  const names = ['latest.yml', 'Tune-Setup-' + NEXT + '.exe', 'Tune-Setup-' + NEXT + '.exe.blockmap'];
+  for (const name of names) fs.writeFileSync(path.join(dir, name), name);
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'private fixture');
+  const requests = []; const server = feedServer(dir, requests);
+  try {
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    const base = 'http://127.0.0.1:' + server.address().port;
+    for (const name of names) {
+      const r = await fetch(base + '/' + name + '?noCache=abc');
+      assert.equal(r.status, 200); assert.equal(await r.text(), name);
+    }
+    const head = await fetch(base + '/' + names[1], { method: 'HEAD' });
+    assert.equal(Number(head.headers.get('content-length')), names[1].length);
+    assert.equal(await head.text(), '');
+    for (const url of ['/other.txt', '/%2e%2e%2fother.txt', '/Tune-Setup-1.4.2.exe', '/latest.yml/anything']) {
+      assert.equal((await fetch(base + url)).status, 404);
+    }
+    assert.equal((await fetch(base + '/latest.yml', { method: 'POST' })).status, 404);
+    assert.equal(requests.length, 4);
+  } finally {
+    server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('both published upgrades remain required before the original test artifact, no rehearsal upload', () => {
+  const ci = fs.readFileSync(path.join(__dirname, '../.github/workflows/ci.yml'), 'utf8');
+  const upgrade = ci.split(/^  upgrade:\n/m)[1];
+  assert.ok(upgrade);
+  const a = upgrade.indexOf('./scripts/ci/upgrade-check.ps1');
+  const b = upgrade.indexOf('node scripts/ci/upgrade-current-check.cjs');
+  const c = upgrade.indexOf('test installer checksum');
+  assert.ok(a >= 0 && b > a && c > b);
+  assert.match(upgrade, /gh release download v1\.4\.2 .*--dir old-current/);
+  assert.doesNotMatch(upgrade, /continue-on-error/);
+  assert.doesNotMatch(upgrade, /path:\s*\|[\s\S]*update-rehearsal/);
+  assert.ok(REQUIRED.includes('upgrade from the published 1.3.1 (disposable runner)'));
+});

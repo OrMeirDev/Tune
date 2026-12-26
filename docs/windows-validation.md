@@ -25,6 +25,20 @@ every pull request.
 | package | `scripts/ci/installer-check.ps1` | silent install; the service as LocalSystem in its own version folder in Program Files, writable only by administrators and SYSTEM, every file matching the manifest, validly signed; TUN-01: an administrator may ask for a (no-op) change, a new standard user may not (`notAllowed`) but may ask `version`; that standard user reaches an elevated helper whose pipe names its account (with Windows' over-the-shoulder prompt the helper runs as the administrator who signed in), and not one that names nobody; TUN-02: a service file changed in the per-user folder is refused and the running service is untouched; TUN-12: an update installs side by side and keeps the previous version, an update whose service never starts is rolled back (`service-update-check.cjs`); silent uninstall removes Tune and the service |
 | upgrade | `scripts/ci/upgrade-check.ps1` | from the published 1.3.1 (its service in the old layout, files directly in the folder): as an automatic update (the installer run with `--updated`, as the updater runs it) the service is left as it was, without a prompt, and updating it as Settings offers moves it to this version's folder and removes the old layout; running the new installer over 1.3.1 by hand sets up this version directly; Tune's data is kept both ways |
 
+The upgrade job is configured to additionally run `scripts/ci/upgrade-current-check.cjs` on its disposable
+GitHub-hosted runner: the checksum-pinned published unsigned 1.4.2, a separate unsigned
+1.4.3 rehearsal build using a loopback-only generic feed, fresh uniquely named updater cache, check/defer/restart before download,
+the real updater download and NSIS install/relaunch, synthetic activity history and settings
+preserved through actual renderer IPC, and the service path/version unchanged until explicit
+service update. Later survives restart; the explicit action updates the service to the bundled
+contract (or asserts unchanged current service if the contracts match). The original
+1.3.1 test and ordinary unsigned candidate artifact remain separate. No rehearsal version,
+feed, installer or signing identity is published; the build restores package.json byte-for-byte.
+Deferring before download is tested separately from installation; cancellation
+mid-download is not exposed in the published UI. Until this new runner check passes, it is an acceptance test, not itself evidence of a successful upgrade.
+This fixture does not certify production
+publisher trust or a real signed update chain.
+
 ## What still needs a person or a real PC
 
 | Check | Why CI can't | How |
@@ -37,7 +51,7 @@ every pull request.
 | Sleep and resume, lock and unlock, a Windows clock change, with Settings open (R01/R07) | no sleep or session switching on a runner | the roadmap's L02 step 5 |
 | DPAPI after an actual Windows reinstall | CI checks two user accounts automatically; a Windows reinstall is a separate identity/protection boundary | old files must remain preserved but unreadable; recovery requires the owner/server flow |
 | The machine id after a Tune reinstall (same) and a Windows reinstall (changes, by design) | a Windows reinstall | by hand |
-| The app's own updater: finding, downloading and starting an update; then the service notice with the real prompt | needs a published release feed (publishing is the owner's call); CI runs the installer the way the updater does, and the notice and routing only with a stand-in service | after the next release, update a 1.3.1 install from the app: the notice names the installed and bundled versions (candidate service 11); Later, then Settings' Update & start with the real prompt (approve, and once declined) |
+| The app's own updater: finding, downloading and starting an update; then the service notice with the real prompt | the loopback unsigned rehearsal is designed to exercise the app's own updater; the real production signature/feed and interactive prompt still need separate acceptance; notice/decline routing is tested with a stand-in service | after the next release, update a 1.3.1 install from the app: the notice names the installed and bundled versions (candidate service 11); Later, then Settings' Update & start with the real prompt (approve, and once declined) |
 | Containment of what Windows starts for an operation through its own services (Windows Installer, Windows Update) | those processes are Windows' own, outside the operation's job by design | none needed; documented limit (`docs/audit/STATUS.md`, TUN-06) |
 | Accessibility: NVDA, 125/150/200% DPI | needs a screen reader and display scaling | audit TUN-18 |
 | The real code-signing certificate, SmartScreen reputation | needs the certificate (the owner's decision 9 in `docs/roadmap/decisions-he.md`) | sign a release with it; the same CI checks then run with the real signer |
