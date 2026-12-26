@@ -27,7 +27,7 @@ every pull request.
 
 The upgrade job is configured to additionally run `scripts/ci/upgrade-current-check.cjs` on its disposable
 GitHub-hosted runner: the checksum-pinned published unsigned 1.4.2, a separate unsigned
-1.4.3 rehearsal build using a loopback-only generic feed, fresh uniquely named updater cache, check/defer/restart before download,
+1.4.3 rehearsal build using a loopback-only generic feed, fresh uniquely named updater cache, prior runner cache quarantined then restored, check/defer/restart before download,
 the real updater download and NSIS install/relaunch, synthetic activity history and settings
 preserved through actual renderer IPC, and the service path/version unchanged until explicit
 service update. Later survives restart; the explicit action updates the service to the bundled
