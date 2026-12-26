@@ -18,10 +18,20 @@ function sensorSnapshot(data, now = Date.now()) {
 }
 function mergeGpuReadings(service, windows = []) {
   const key = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  return service.map(g => {
+  const merged = service.map(g => {
     const matches = windows.filter(w => key(w.name) === key(g.name));
     const unique = key(g.name) && matches.length === 1 && service.filter(s => key(s.name) === key(g.name)).length === 1;
     return { ...g, fanRpm: unique ? numberIn(matches[0].fanRpm, 0, 50000) : null };
   });
+  // An adapter may be visible only to Windows. If names collide we have no
+  // stable identity for cross-source pairing, so retain separate readings.
+  for (const w of windows) {
+    if (numberIn(w?.tempC, 1, 149) == null) continue;
+    const name = key(w.name);
+    if (name && service.filter(s => key(s.name) === name).length === 1 &&
+        windows.filter(s => key(s.name) === name).length === 1) continue;
+    merged.push({ ...w, fanRpm: numberIn(w.fanRpm, 0, 50000) });
+  }
+  return merged;
 }
 module.exports = { sensorSnapshot, mergeGpuReadings, MAX_AGE_MS };

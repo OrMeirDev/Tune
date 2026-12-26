@@ -311,8 +311,16 @@ function openStore(file, { busyTimeoutMs = 5000 } = {}) {
       l.id, l.codeId, l.ownerId, l.planId, l.createdAt, nul(l.expiresAt)),
     getLicense: (id) => one('SELECT * FROM licenses WHERE id = ?', id),
     getLicenseByCode: (codeId) => one('SELECT * FROM licenses WHERE code_id = ?', codeId),
-    licensesOfOwner: (ownerId) => all(`SELECT l.*, c.suffix AS code_suffix FROM licenses l JOIN codes c ON c.id = l.code_id
-      WHERE l.owner_id = ? ORDER BY l.created_at, l.id`, ownerId),
+    // Two results already mean a choice is needed. A live device row can outlast its license.
+    currentBindings: (ownerId, machineId, at) => all(`SELECT l.* FROM licenses l
+      JOIN devices d ON d.license_id = l.id AND d.machine_id = ? AND d.state = 'active'
+      WHERE l.owner_id = ? AND l.state = 'active' AND (l.expires_at IS NULL OR l.expires_at > ?)
+      LIMIT 2`, machineId, ownerId, at),
+    licensesOfOwner: (ownerId, at, limit, offset) => all(`SELECT l.*, c.suffix AS code_suffix,
+      COUNT(*) OVER () AS owner_count FROM licenses l JOIN codes c ON c.id = l.code_id
+      WHERE l.owner_id = ?
+      ORDER BY (l.state = 'active' AND (l.expires_at IS NULL OR l.expires_at > ?)) DESC, l.created_at, l.id
+      LIMIT ? OFFSET ?`, ownerId, at, limit, offset),
     revokeLicense: (id, at) => run("UPDATE licenses SET state = 'revoked', revoked_at = ? WHERE id = ? AND state = 'active'", at, id) === 1,
 
     insertDevice: (d) => run("INSERT INTO devices (id, license_id, machine_id, public_key, state, created_at, last_seen_at) VALUES (?, ?, ?, ?, 'active', ?, ?)",

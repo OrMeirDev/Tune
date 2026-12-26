@@ -29,9 +29,11 @@ async function biosCheck(board) {
     if (!files.length) return { ok: true, data: base };
     const newest = (list) => list.reduce((a, b) => (cmpVer(b.Version, a.Version) > 0 ? b : a));
     // Only stable releases are offered; a beta is mentioned, never recommended.
-    const stable = files.filter((f) => String(f.IsRelease) !== '0');
+    const stable = files.filter((f) => [1, '1', true].includes(f.IsRelease));
+    const previews = files.filter((f) => [0, '0', false].includes(f.IsRelease));
+    if (stable.length + previews.length !== files.length) throw new Error('ASUS BIOS release status could not be verified');
     const f = stable.length ? newest(stable) : null;
-    const beta = newest(files);
+    const beta = previews.length ? newest(previews) : null;
     const info = (x) => ({
       version: x.Version, date: String(x.ReleaseDate || '').replace(/\//g, '-'), size: x.FileSize, sha256: x.sha256,
       url: /^https?:/i.test(x.DownloadUrl?.Global || '') ? x.DownloadUrl.Global : x.DownloadUrl?.Global ? ASUS_DOWNLOADS + x.DownloadUrl.Global : null,
@@ -45,7 +47,7 @@ async function biosCheck(board) {
         error: f && cmpVer(f.Version, version) == null ? 'The installed and offered BIOS versions cannot be compared reliably.' : f && !sha256Or(f.sha256) ? 'The catalog did not provide a valid SHA-256 for this BIOS.' : null,
         // Installed a beta that is newer than the latest stable release: up to date, and said so.
         onBeta: !!f && cmpVer(version, f.Version) > 0,
-        beta: String(beta.IsRelease) === '0' && (!f || cmpVer(beta.Version, f.Version) > 0) && cmpVer(beta.Version, version) > 0 ? info(beta) : null,
+        beta: beta && (!f || cmpVer(beta.Version, f.Version) > 0) && cmpVer(beta.Version, version) > 0 ? info(beta) : null,
         page: `https://www.asus.com/supportonly/${encodeURIComponent(model)}/helpdesk_bios/`,
         latest: f ? info(f) : null,
       },

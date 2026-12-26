@@ -3,12 +3,24 @@ import { useEffect, useState } from 'react';
 import { Download, RotateCcw, ShieldCheck, Undo2 } from 'lucide-react';
 import { driverOutcome } from '../../domain/driver-outcome.mjs';
 import { restoreOutcome } from '../../domain/restore-outcome.mjs';
+import { validHistoryEntry } from '../../domain/history-entry.mjs';
 import { api } from '../../api.js';
 import { useT } from '../../i18n.js';
 import { fmtDate } from '../../presentation/format.jsx';
 import { ChangeEffect } from '../diagnose/BeforeAfter.jsx';
 import { describeChange } from './describeChange.js';
 import { RecoveryReview } from './RecoveryReview.jsx';
+
+function CleanupWarnings({ entry, t }) {
+  const d = entry.detail;
+  const cleanup = entry.action === 'clean' ? d : entry.action === 'serviceOperation' && d.op === 'clean' ? d.result?.data : null;
+  if (!cleanup) return null;
+  return <>
+    {cleanup.adminError && <div className="dmeta">{t('h.cleanupPartial')}</div>}
+    {cleanup.busy?.length > 0 && <div className="dmeta">{t('h.cleanupBusy')}</div>}
+    {cleanup.skipped > 0 && <div className="dmeta">{t('h.cleanupSkipped', { n: cleanup.skipped })}</div>}
+  </>;
+}
 
 export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) {
   const t = useT();
@@ -24,19 +36,18 @@ export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) 
         const list = await api.getHistory();
         if (!stopped) {
           if (!Array.isArray(list)) throw new Error('invalid history response');
-          const valid = list.filter(h => h && typeof h.action === 'string' && h.action &&
-            h.detail && typeof h.detail === 'object' && !Array.isArray(h.detail));
+          const valid = list.filter(validHistoryEntry);
           if (valid.length !== list.length) {
             // Preserve readable entries from a partial response; the banner
             // makes the incomplete result explicit and no recovery revision
             // is emitted for this malformed response.
-            if (valid.length) setItems(valid);
-            setHistoryStatus('error');
+            setItems(valid);
+            setHistoryStatus(list.some(h => h?.action === 'historyDamaged') ? 'damaged' : 'error');
           } else {
             setItems(valid);
             setHistoryStatus('ready');
-            // getHistory may finish the existing background status recovery.
-            // Refresh the read-only local review only after that request completes.
+            // The current local snapshot is available, including answers
+            // received since the preceding poll.
             setHistoryRevision(n => n + 1);
           }
         }
@@ -71,6 +82,7 @@ export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) 
       <section className="panel">
         {historyStatus === 'loading' && <div className="center-msg" role="status">{t('hs.loading')}</div>}
         {historyStatus === 'error' && <div className="center-msg" role="status">{t('hs.loadFailed')}</div>}
+        {historyStatus === 'damaged' && <div className="center-msg" role="status">{t('hs.historyDamaged')}</div>}
         {historyStatus === 'ready' && items.length === 0 && <div className="center-msg">{t('hs.empty')}</div>}
         {items.map((h, i) => (
           <div key={h.id || i} className="drow">
@@ -82,6 +94,7 @@ export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) 
               {[].concat(h.detail.results || h.detail.result?.data?.results || []).map((r, j) => <div key={r.id || j} className="dmeta">{r.title || r.id}: {t(`h.driver.${driverOutcome(r.code)}`)}</div>)}
               {h.detail.result?.error && <div className="dmeta">{h.detail.result.error}</div>}
               {h.detail.result?.data?.reboot && <div className="dmeta">{t('h.reboot')}</div>}
+              <CleanupWarnings entry={h} t={t} />
               {restoreOutcome(h) && <div className="dmeta">{t(`h.restoreOutcome.${restoreOutcome(h)}`)}</div>}
               <ChangeEffect change={effects.get(h.id || `${h.action}|${h.at}`)} />
             </div>

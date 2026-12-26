@@ -18,7 +18,7 @@ export function CenterPage({ recs, bios, gpu, junk, startup, live, history, sour
         <div><h1>{t('cc.title')}</h1><p className="subtitle">{t('cc.subtitle')}</p></div>
         <div className="header-actions">
           {recs && <div className={`score ${score.perfect ? 'all' : ''}`} title={t('cc.scoreTitle')}><b>{ltr(`${score.good}/${score.total}`)}</b> {t('cc.okCount')}{score.unchecked > 0 && <span className="warn-text"> · {t('cc.notChecked', { n: score.unchecked })}</span>}</div>}
-          <button className="btn-ghost" onClick={onRefresh} disabled={!recs && sources.recs !== 'error'}><RefreshCw size={14} /> {t('pf.refresh')}</button>
+          <button className="btn-ghost" onClick={onRefresh} disabled={!!rowProps.busy || (!recs && sources.recs !== 'error')}><RefreshCw size={14} /> {t('pf.refresh')}</button>
         </div>
       </header>
       <LiveCpu live={live} service={service} onInstallService={onInstallService} busy={rowProps.busy} />

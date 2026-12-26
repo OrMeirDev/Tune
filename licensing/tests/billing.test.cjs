@@ -192,6 +192,26 @@ test('pending cap across service instances, expiry, and creation rate limit pres
   assert.equal((await f.makeCheckout()).result, 'ok');
 });
 
+test('a failed checkout COMMIT costs no quota; concurrent retries create and count only one intent', async t => {
+  const f = await fixture(t, true, { creationLimit: { max: 1, windowMs: 60_000 } });
+  const db = f.env.sql();
+  // Deferred validation fails at COMMIT, after the service has assembled the receipt.
+  db.exec(`CREATE TABLE test_commit (owner TEXT REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED);
+    CREATE TRIGGER fail_checkout AFTER INSERT ON billing_checkouts
+    BEGIN INSERT INTO test_commit VALUES ('missing'); END;`);
+  const key = idemKey();
+  const checkout = () => f.call('/v1/billing/checkout', { ownerToken: f.alice, planId: offer.planId, idempotencyKey: key });
+  assert.equal((await checkout()).status, 500);
+  assert.equal(f.env.count('billing_checkouts'), 0);
+  db.exec('DROP TRIGGER fail_checkout; DROP TABLE test_commit;');
+  const retries = await Promise.all(Array.from({ length: 5 }, checkout));
+  assert.ok(retries.every(r => r.status === 200 && r.body.checkoutId === retries[0].body.checkoutId));
+  assert.equal(retries.filter(r => !r.body.replayed).length, 1);
+  assert.equal(f.env.count('billing_checkouts'), 1);
+  assert.equal((await f.makeCheckout()).result, 'rate_limited');
+  assert.equal((await checkout()).body.replayed, true);
+});
+
 test('offer amount and fixed period stay immutable across catalogue changes; timestamps must be exact ms', async t => {
   const f = await fixture(t);
   f.now.advance(123);

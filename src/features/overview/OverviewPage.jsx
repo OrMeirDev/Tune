@@ -1,3 +1,4 @@
+import { performanceReadings } from '../../domain/performance-readings.mjs';
 // The overview: a summary of every area, with links to the pages.
 import { Loader2, Rocket, Settings2, Thermometer, Trash2 } from 'lucide-react';
 import { useT } from '../../i18n.js';
@@ -12,7 +13,10 @@ export function OverviewPage({ junk, startup, perf, live, recs, go, onProblem, s
   const startOn = (startup || []).filter((s) => s.enabled).length;
   const toImprove = (recs || []).filter((r) => r.ok === false).length;
   const toReview = (recs || []).filter((r) => r.ok == null).length;
-  const cpuTemp = live ? live.cpuTempC : perf?.cpuTempC;
+  const current = performanceReadings(live, perf);
+  const cpuTemp = current.live?.cpuTempC;
+  const ram = current.ramUsedGB != null && current.ramFreeGB != null
+    ? ltr(`${current.ramUsedGB.toFixed(1)} / ${+(current.ramUsedGB + current.ramFreeGB).toFixed(1)} GB`) : '—';
   return (
     <>
       <header className="page-header"><div><h1>{t('ov.title')}</h1><p className="subtitle">{t('ov.subtitle')}</p></div></header>
@@ -40,11 +44,12 @@ export function OverviewPage({ junk, startup, perf, live, recs, go, onProblem, s
         <div className="ocard">
           <div className="ohead"><span><Thermometer size={16} /> {t('ov.perf')}</span>{cpuTemp != null && <b className={tempClass(cpuTemp)} title={t('lv.temp')}>{ltr(`${cpuTemp}°C`)}</b>}</div>
           <div className="overview-card-body">
-            {perf ? (<>
-              <div className="orow"><span>{t('ov.cpuLoad')}</span><span>{perf.cpuLoad}%</span></div>
-              <div className="orow"><span>{t('ov.ramUsed')}</span><span>{ltr(`${(perf.ramTotalGB - perf.ramFreeGB).toFixed(1)} / ${perf.ramTotalGB} GB`)}</span></div>
+            {current.live ? (<>
+              <div className="orow"><span>{t('ov.cpuLoad')}</span><span>{current.cpuLoad == null ? '—' : `${current.cpuLoad}%`}</span></div>
+              <div className="orow"><span>{t('ov.ramUsed')}</span><span>{ram}</span></div>
               {['stale', 'unverified'].includes(live?.cpuNote) && <p className="overview-state">{t(`lv.${live.cpuNote}`)}</p>}
-            </>) : <div className="center-msg"><Loader2 size={16} className="spin" /></div>}
+            </>) : sources.perf || perf ? <div className="overview-state">{t('rec.unchecked')}</div>
+              : <div className="center-msg"><Loader2 size={16} className="spin" /></div>}
           </div>
           <div className="ofoot"><span /><button className="btn-ghost" onClick={() => go('perf')}>{t('ov.details')}</button></div>
         </div>

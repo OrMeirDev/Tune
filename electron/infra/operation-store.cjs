@@ -9,6 +9,9 @@ const uncertain = r => !r || r.code === 'noAnswer' || r.stopped === false;
 // Malformed attempt counters never lose a record: anything that is not a
 // non-negative safe integer counts as never attempted.
 const attemptsOf = r => (Number.isSafeInteger(r.recoveryAttempts) && r.recoveryAttempts > 0 ? Math.min(r.recoveryAttempts, 1e6) : 0);
+// The scheduling weight is periodically normalized. Never expose that weight
+// as the lifetime count once a row has an independent persisted counter.
+const totalAttempts = r => Number.isSafeInteger(r.statusChecks) && r.statusChecks >= 0 ? r.statusChecks : attemptsOf(r);
 
 function createOperationStore({ file, now = () => new Date().toISOString(), uuid = () => crypto.randomUUID() }) {
   let recoverChain = Promise.resolve();
@@ -38,19 +41,18 @@ function createOperationStore({ file, now = () => new Date().toISOString(), uuid
   // The one place a status answer may change a record. Anything that does
   // not exactly match this record (id, category, a known state, and a real
   // result for a finished state) changes nothing: unknown stays unknown.
-  async function applyAnswer(row, query) {
+  async function checkedAnswer(row, query) {
     let answer;
     try { answer = await query(row.id); } catch { return; }
     const d = answer?.ok === true && answer.data;
     if (!d || d.id !== row.id || d.op !== row.op || !STATES.has(d.state)) return;
-    const current = read().find(r => r.id === row.id);
-    if (!current || !UNRESOLVED.has(current.state)) return;
     if (['completed', 'failed'].includes(d.state) && (!d.result || typeof d.result.ok !== 'boolean' || d.result.ok !== (d.state === 'completed') || uncertain(d.result))) return;
-    update(row.id, { state: d.state, ...(d.result ? { result: d.result } : {}), ...(d.finishedAt ? { finishedAt: d.finishedAt } : {}) });
+    return { id: row.id, op: row.op, state: d.state, ...(d.result ? { result: d.result } : {}), ...(d.finishedAt ? { finishedAt: d.finishedAt } : {}) };
   }
   async function recoverOnce(query, targetId = null) {
     const rows = read();
     const allPending = rows.filter(r => UNRESOLVED.has(r.state));
+    for (const row of allPending) row.statusChecks = totalAttempts(row);
     let pending;
     if (targetId !== null) {
       // One record the main process itself found (recovery review). A
@@ -74,12 +76,30 @@ function createOperationStore({ file, now = () => new Date().toISOString(), uuid
     }
     if (pending.length) {
       const at = now();
-      for (const row of pending) { row.recoveryAttempts = attemptsOf(row) + 1; row.lastRecoveryAt = at; }
+      for (const row of pending) {
+        row.recoveryAttempts = attemptsOf(row) + 1;
+        row.statusChecks = Math.min(Number.MAX_SAFE_INTEGER, row.statusChecks + 1);
+        row.lastRecoveryAt = at;
+      }
       // Attempts persist before querying; if this write fails nothing is
       // queried and the record is untouched (fail closed).
       write(rows);
     }
-    for (let i = 0; i < pending.length; i += 4) await Promise.all(pending.slice(i, i + 4).map(row => applyAnswer(row, query)));
+    // Re-read after every async batch so a concurrent completion always wins.
+    // At most one durable rewrite per batch, rather than one per reply.
+    for (let i = 0; i < pending.length; i += 4) {
+      const answers = await Promise.all(pending.slice(i, i + 4).map(row => checkedAnswer(row, query)));
+      if (!answers.some(Boolean)) continue;
+      const latest = read();
+      let changed = false;
+      for (const answer of answers.filter(Boolean)) {
+        const current = latest.find(r => r.id === answer.id && r.op === answer.op);
+        if (!current || !UNRESOLVED.has(current.state)) continue;
+        Object.assign(current, answer);
+        changed = true;
+      }
+      if (changed) write(latest);
+    }
     return read();
   }
   return {
@@ -116,4 +136,4 @@ function createOperationStore({ file, now = () => new Date().toISOString(), uuid
     read,
   };
 }
-module.exports = { createOperationStore, OPERATION_CAP: CAP, RECOVERY_WINDOW: WINDOW, UNRESOLVED_STATES: [...UNRESOLVED], OPERATION_CATEGORIES: [...OPS], recoveryAttemptsOf: attemptsOf };
+module.exports = { createOperationStore, OPERATION_CAP: CAP, RECOVERY_WINDOW: WINDOW, UNRESOLVED_STATES: [...UNRESOLVED], OPERATION_CATEGORIES: [...OPS], recoveryAttemptsOf: totalAttempts };

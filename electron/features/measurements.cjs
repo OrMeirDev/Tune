@@ -32,25 +32,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The PC at rest, with Tune open: CPU load, CPU temperature (from the service, when it is there) and
 // memory in use, read every 2 seconds for `seconds`; the result is their medians, with the
 // conditions they were taken under (see summarizeRest).
-async function restMeasure({ seconds = 20, everyMs = 2000, onProgress, wait = sleep } = {}) {
+async function restMeasure({ seconds = 20, everyMs = 2000, onProgress, wait = sleep,
+  clock = () => performance.now(), readSensors = serviceCall } = {}) {
   const at = new Date().toISOString();
   const n = Math.max(1, Math.round((seconds * 1000) / everyMs));
   const samples = [];
   let sensor = null;
   let prev = cpuTimes();
+  const start = clock();
   for (let i = 0; i < n; i++) {
-    await wait(everyMs);
+    // Read the sensor within this sample's time budget. Skip missed slots
+    // after suspension instead of taking a burst of nearly identical samples.
+    const due = start + (i + 1) * everyMs;
+    const remaining = due - clock();
+    if (remaining <= 0) continue;
+    const s = await readSensors({ op: 'sensors' }, { timeoutMs: Math.max(1, Math.min(1500, Math.floor(remaining))) });
+    const waitMs = due - clock();
+    if (waitMs > 0) await wait(waitMs);
     const cur = cpuTimes();
     const cpuLoad = cur.total > prev.total ? Math.round(100 * (1 - (cur.idle - prev.idle) / (cur.total - prev.total))) : null;
     prev = cur;
-    const s = await serviceCall({ op: 'sensors' }, { timeoutMs: 1500 });
     const reading = sensorSnapshot(s?.ok ? s.data : null);
     const cpuTempC = reading.cpuTempC;
     if (cpuTempC == null) sensor = !s ? 'noService' : reading.cpuNote || 'noSensor';
     samples.push({ cpuLoad, cpuTempC, ramUsedBytes: os.totalmem() - os.freemem() });
     if (onProgress) onProgress({ phase: 'measure', percent: Math.round(((i + 1) / n) * 100) });
   }
-  return { ok: true, data: summarizeRest(samples, { at, seconds, sensor }) };
+  return { ok: true, data: summarizeRest(samples, {
+    at, seconds: Math.round(clock() - start) / 1000, sensor, expected: n, everyMs,
+  }) };
 }
 
 // Windows' start-up records, read as the user:

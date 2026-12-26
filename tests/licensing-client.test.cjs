@@ -152,6 +152,48 @@ test('another PC: the device limit is reported; nothing is released, redeemed or
   assert.equal(outcome(await home.client.refresh()), 'refreshed');
 });
 
+for (const legacy of [false, true]) {
+  test(`recovery pages include active licences beyond 20, with a ${legacy ? 'legacy' : 'paged'} server`, async (t) => {
+    const srv = await server(t);
+    const token = srv.owner('owner@example.com');
+    const home = pc('old');
+    const units = srv.order({ quantity: 41, planId: 'tune-pro-3' }).units;
+    for (const [i, unit] of units.entries()) {
+      assert.equal(srv.redeem(token, unit.code, home).result, 'ok');
+      if (i < 20) srv.service.revokeUnit({ unitId: unit.unitId });
+      srv.now.advance(1);
+    }
+    const oldServer = async (url, init) => {
+      if (!url.endsWith('/v1/recover')) return fetch(url, init);
+      const { paged, choicePage, ...body } = JSON.parse(init.body);
+      const res = await fetch(url, { ...init, body: JSON.stringify(body) });
+      const reply = await res.json();
+      if (reply.licenses) reply.licenses.reverse(); // old responses can put inactive entries first
+      return new Response(JSON.stringify(reply), { status: res.status });
+    };
+    const app = tune(t, srv, { machine: pc('new'), fetch: legacy ? oldServer : fetch });
+    await verifiedOwner(srv, app);
+    const first = (await app.client.recover()).data.flow;
+    assert.equal(first.choicePage, 0);
+    assert.equal(first.choicePages, 3);
+    assert.equal(first.choices.length, 20);
+    assert.ok(first.choices.every(c => c.status === 'active'));
+    assert.equal(outcome(await app.client.recover(undefined, 3)), 'invalidRequest');
+    const second = (await app.client.recover(undefined, 1)).data.flow;
+    assert.equal(second.choicePage, 1);
+    assert.equal(second.choices[0].status, 'active');
+    assert.equal(second.choices[1].status, 'revoked');
+    assert.equal(outcome(await app.client.recover(second.choices[1].licenseId)), 'invalidRequest');
+    assert.equal(outcome(await app.client.recover(first.choices[0].licenseId)), 'invalidRequest');
+    const last = (await app.client.recover(undefined, 2)).data.flow;
+    assert.equal(last.choices.length, 1);
+    assert.equal(srv.count('devices'), 41);
+    await app.client.recover(undefined, 1);
+    assert.equal(outcome(await app.client.recover(second.choices[0].licenseId)), 'recovered');
+    assert.equal(srv.count('devices'), 42);
+  });
+}
+
 test('an owner with several licences chooses one; only ids the server listed are accepted', async (t) => {
   const srv = await server(t);
   const a = tune(t, srv, { machine: pc('one') });

@@ -10,7 +10,11 @@ export const GROUPS = [
 ];
 
 export function centerItems({ recs, bios, gpu, junk, startup, live, history = [], sources = {} }) {
-  const recent = median(history.map((h) => h.cpuTempC).filter((x) => x != null));
+  const now = Date.now();
+  const temps = history.filter(h => h && Number.isFinite(h.cpuTempC) && h.cpuTempC >= 1 && h.cpuTempC <= 149 &&
+    (!h.freshness || h.freshness === 'fresh') &&
+    (h.receivedAt == null || (h.receivedAt <= now && now - h.receivedAt <= 30000)));
+  const recent = temps.length >= 5 ? median(temps.map(h => h.cpuTempC)) : null;
   const items = (recs || []).map((r) => {
     if (sources.recs === 'error') return { ...r, ok: null, unchecked: true, action: null };
     // BIOS: checked against the maker's site, so its status comes from the BIOS check.
@@ -24,7 +28,7 @@ export function centerItems({ recs, bios, gpu, junk, startup, live, history = []
     if (r.key === 'powerLimit') {
       const pl = live?.powerLimits;
       const limited = !!(pl && pl.pl1On && pl.pl1W > 0 && pl.pl1W < 250);
-      return { ...r, ok: limited ? true : history.length >= 5 && recent >= 90 ? false : null, limits: limited ? pl : null, tempC: recent ?? live?.cpuTempC, powerW: live?.cpuPowerW };
+      return { ...r, ok: limited ? true : recent >= 90 ? false : null, unchecked: !limited && recent == null, limits: limited ? pl : null, tempC: recent ?? live?.cpuTempC, powerW: live?.cpuPowerW };
     }
     return r;
   });

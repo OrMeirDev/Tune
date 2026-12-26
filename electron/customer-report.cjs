@@ -96,12 +96,12 @@ function normalizedAction(a) {
   if (!plain(a) || !Number.isFinite(time(a.at)) || typeof a.action !== 'string' || a.action.length > 64) return null;
   const action = ACTIONS.includes(a.action) ? a.action : 'other';
   const d = plain(a.detail) || {};
-  // Actual producer shapes at #8:
+  // Actual producer shapes:
   // - recorded history (ipc/channels.cjs): drivers detail {items,reboot,restore,results[{id,title,code}]},
-  //   clean {cats,freed}, restore {} (recorded only when result.data==='created'), startup {name,enabled}.
+  //   clean {cats,completed,freed,skipped,busy,adminError?}, restore {restore} (legacy {} means created).
   // - recovered journal (privilege/service.cjs operationHistoryView): action 'serviceOperation',
   //   detail {operationId, op, operationState, result:{ok,data,error?,code?}|null}; data for drivers is
-  //   {results,restore,reboot}, clean {freed,skipped,busy,adminError?}, restore data==='created'.
+  //   {results,restore,reboot}, clean {freed,skipped,busy,adminError?}, restore data is the outcome.
   const op = OPS.includes(d.op) ? d.op : null;
   const result = 'result' in d ? plain(d.result) : null;
   const resultMalformed = 'result' in d && d.result != null && (!result || typeof result.ok !== 'boolean');
@@ -109,7 +109,9 @@ function normalizedAction(a) {
   const dataObj = plain(data);
   const pick = (key) => d[key] !== undefined ? d[key] : dataObj ? dataObj[key] : undefined;
   let operationState = d.operationState == null ? null : OUTCOMES.includes(d.operationState) ? d.operationState : 'unknown';
-  if (!operationState && result && typeof result.ok === 'boolean') operationState = result.ok ? 'completed' : 'failed';
+  if (result && (result.code === 'noAnswer' || result.stopped === false)) {
+    if (operationState !== 'interrupted') operationState = 'unknown';
+  } else if (!operationState && result && typeof result.ok === 'boolean') operationState = result.ok ? 'completed' : 'failed';
   if (resultMalformed) operationState = 'unknown';
   // Categorical outcome counts only; own numeric Map so prototype keys never map. Fail closed:
   // malformed/empty/over-limit results count as unknown, never as confirmed success.
@@ -133,23 +135,31 @@ function normalizedAction(a) {
   const rawRestore = pick('restore');
   let restore = ['created', 'recent', 'unavailable'].includes(rawRestore) ? rawRestore
     : rawRestore == null ? null : 'unknown';
-  // Manual restore: recorded/recovered only on exact producer success value.
-  if (restore == null && (action === 'restore' || op === 'restore')) {
-    if (data === 'created' && result?.ok === true) restore = 'created';
-    else if (action === 'restore' && !('result' in d)) restore = 'created'; // channels records only then
-    else if (op === 'restore' && operationState === 'completed') restore = 'unknown';
+  if (d.restore !== undefined && dataObj?.restore !== undefined && d.restore !== dataObj.restore) restore = 'unknown';
+  if (action === 'restore' || op === 'restore') {
+    if ((operationState && operationState !== 'completed') || result?.ok === false) restore = 'unknown';
+    else if (typeof data === 'string') {
+      restore = result?.ok === true && ['created','recent','unavailable'].includes(data) && (!restore || restore === data)
+        ? data : 'unknown';
+    } else if (!restore) {
+      // Older entries with no explicit field were recorded only for a new point.
+      restore = action === 'restore' && !('result' in d) && !('restore' in d) ? 'created' : 'unknown';
+    }
   }
+  const unsettled = ['running','unknown','interrupted'].includes(operationState);
   const skippedRaw = pick('skipped');
   const adminRaw = pick('adminError');
   return { action, at: iso(time(a.at)), id: cappedStr(a.id, 128),
     detail: { key: ['power', 'gamemode', 'hags'].includes(d.key) ? d.key : op === 'hags' ? 'hags' : null,
       enabled: typeof d.enabled === 'boolean' ? d.enabled : null, operationState, op,
       malformed: resultMalformed,
-      failed: result?.ok === false || (hasDriverResults && driverCounts.installed + driverCounts.partial === 0 && driverCounts.failed + driverCounts.aborted > 0),
+      failed: !unsettled && (result?.ok === false || (hasDriverResults && driverCounts.installed + driverCounts.partial === 0 && driverCounts.failed + driverCounts.aborted > 0)),
       driverCounts: hasDriverResults ? driverCounts : null, restore,
       reboot: pick('reboot') === true,
       skipped: number(skippedRaw) && skippedRaw > 0 && skippedRaw <= 1e9,
-      adminFailed: typeof adminRaw === 'string' && adminRaw.length > 0 && adminRaw.length <= 4096 } };
+      skippedCount: Number.isSafeInteger(skippedRaw) && skippedRaw > 0 && skippedRaw <= 1e9 ? skippedRaw : null,
+      busy: Array.isArray(pick('busy')) && pick('busy').length > 0,
+      adminFailed: !unsettled && typeof adminRaw === 'string' && adminRaw.length > 0 } };
 }
 
 const reading = (r) => r ? {
@@ -173,7 +183,7 @@ function modelResult(r, a, records, actions, from, to) {
   let state = STATES.includes(r.state) ? r.state : 'notMeasured';
   let reason = r.reason || null;
   const observed = ['better', 'worse', 'same'].includes(state);
-  if (a.detail.failed || a.detail.malformed || a.detail.adminFailed || (a.detail.driverCounts && a.detail.driverCounts.failed + a.detail.driverCounts.aborted + a.detail.driverCounts.partial + a.detail.driverCounts.unknown > 0) || (a.detail.operationState && a.detail.operationState !== 'completed')) {
+  if (a.detail.failed || a.detail.malformed || a.detail.adminFailed || a.detail.skipped || a.detail.busy || (a.detail.driverCounts && a.detail.driverCounts.failed + a.detail.driverCounts.aborted + a.detail.driverCounts.partial + a.detail.driverCounts.unknown > 0) || (a.detail.operationState && a.detail.operationState !== 'completed')) {
     state = 'notConfirmed'; reason = null;
   } else if (state === 'notComparable' && (!r.before || !r.after) && r.reason === 'differentMetric') {
     // Original policy reports differentMetric for a missing half of a paired cleanup.
@@ -245,11 +255,11 @@ function buildCustomerReport({ actions = [], records = [], generatedAt = new Dat
     const name = a.action === 'serviceOperation' && a.detail.op ? (a.detail.op === 'hags' ? 'hags' : a.detail.op)
       : a.action === 'startup' && a.detail.enabled != null ? a.detail.enabled ? 'startupOn' : 'startupOff'
       : a.action === 'setting' && a.detail.key ? a.detail.key : a.action;
-    const confirmed = !a.detail.failed && !a.detail.malformed && !a.detail.adminFailed && !(a.detail.driverCounts && a.detail.driverCounts.failed + a.detail.driverCounts.aborted + a.detail.driverCounts.partial + a.detail.driverCounts.unknown > 0) && (!a.detail.operationState || a.detail.operationState === 'completed');
+    const confirmed = !a.detail.failed && !a.detail.malformed && !a.detail.adminFailed && !a.detail.skipped && !a.detail.busy && !(a.detail.driverCounts && a.detail.driverCounts.failed + a.detail.driverCounts.aborted + a.detail.driverCounts.partial + a.detail.driverCounts.unknown > 0) && (!a.detail.operationState || a.detail.operationState === 'completed');
     const results = c?.results?.map(r => modelResult(r, a, scoped, history, from, to)) || [];
     const state = results.length ? null : confirmed ? 'notMeasured' : 'notConfirmed';
     return { name, at: a.at, operationState: a.detail.failed ? 'failed' : a.detail.operationState, state, driverCounts: a.detail.driverCounts, restore: a.detail.restore, reboot: a.detail.reboot, skipped: a.detail.skipped, adminFailed: a.detail.adminFailed,
-      note: confirmed ? c?.note || null : null, results };
+      busy: a.detail.busy, skippedCount: a.detail.skippedCount, note: confirmed ? c?.note || null : null, results };
   });
   const latest = latestByMetric(scoped);
   return { from: iso(from), to: iso(to), generatedAt: iso(to), actions: output,
@@ -297,7 +307,8 @@ function customerReport(input, lang = 'en') {
     + (a.driverCounts ? '<small>' + Object.entries(a.driverCounts).filter(([, n]) => n > 0).map(([k, n]) => ltr(n) + ' ' + esc(t.drivers[k])).join(' · ') + '</small>' : '')
     + (a.restore ? '<small>' + esc(t.restore[a.restore]) + '</small>' : '')
     + (a.reboot ? '<small>' + esc(t.reboot) + '</small>' : '')
-    + (a.skipped ? '<small>' + esc(t.skipped) + '</small>' : '')
+    + (a.skipped ? '<small>' + esc(t.skipped) + (a.skippedCount ? ' (' + ltr(a.skippedCount) + ')' : '') + '</small>' : '')
+      + (a.busy ? '<small>' + (locale === 'he' ? 'מטמון Windows Update היה בשימוש ולא נוקה' : 'The Windows Update cache was busy and was skipped') + '</small>' : '')
     + (a.adminFailed ? '<small>' + esc(t.adminFailed) + '</small>' : '')
     + (a.results.length ? '<div class="scroll"><table>' + headings + '<tbody>' + a.results.map(r => resultHtml(r,t)).join('') + '</tbody></table></div>'
       : '<p><strong class="badge neutral">' + esc(t.status[a.state]) + '</strong>' + (a.note ? ' · ' + esc(t.reasons[a.note] || t.reasons.unknownReason) : '') + '</p>') + '</article>').join('')

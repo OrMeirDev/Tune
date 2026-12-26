@@ -28,15 +28,23 @@ const sampleRecommendations = async () => ({ ok: true, data: [
   { key: 'powerLimit', group: 'cpu', cpuKind: 'intelHybrid', intel1314: true, ok: null, guide: 'powerLimit' },
 ] });
 sys.recommendations = async () => recommendationsFail ? { ok: false, error: 'SAMPLE first-read failure' } : sampleRecommendations();
-// Delayed synthetic status only: no real service or operation is run. The
-// History endpoint completes after the recovery row is already rendered.
+// Delayed synthetic status only: the local snapshot is available immediately.
 let historyFixture = null;
 const originalHistory = sys.operationHistory, originalRecoveryView = sys.operationRecoveryView;
+const originalHistoryView = sys.operationHistoryView;
+sys.operationHistoryView = (...args) => {
+  if (!historyFixture) return originalHistoryView(...args);
+  return [{ id: 'sample', action: 'serviceOperation', at: new Date().toISOString(),
+    detail: { op: 'clean', operationState: historyFixture.pending ? 'unknown' : 'completed' } }];
+};
 sys.operationHistory = async (...args) => {
   if (!historyFixture) return originalHistory(...args);
   const fixture = historyFixture;
-  fixture.historyCalls++;
+  fixture.polls++;
+  if (!fixture.pending) return [];
+  fixture.queries++;
   await fixture.gate;
+  fixture.pending = false;
   return [];
 };
 sys.operationRecoveryView = () => {
@@ -128,18 +136,17 @@ run.guard(async () => {
   await until(win, "document.querySelector('.main')?.dataset.page === 'settings'", v => v === true);
   let releaseHistory;
   const gate = new Promise(resolve => { releaseHistory = resolve; });
-  historyFixture = { gate, pending: true, historyCalls: 0, localReads: 0, unexpectedChecks: 0 };
+  historyFixture = { gate, pending: true, polls: 0, queries: 0, localReads: 0, unexpectedChecks: 0 };
   try {
     await js("document.querySelector('[data-page-id=history]').click()");
-    await until(win, "document.querySelectorAll('.recovery-check').length", n => n === 1);
+    await until(win, "document.querySelectorAll('.recovery-check').length===1 && document.querySelector('.main').innerText.includes('Tune only asks for the recorded status')", v => v === true);
     run.need('delayed History reply: unresolved card was listed while background read is pending',
-      historyFixture.historyCalls === 1 && historyFixture.localReads >= 1);
-    check('pending History shows loading, not a false empty state', await js("document.querySelector('.main').innerText.includes('Loading activity history') && !document.querySelector('.main').innerText.includes('No changes yet.')"));
-    historyFixture.pending = false;
+      historyFixture.queries === 1 && historyFixture.pending && historyFixture.localReads >= 1);
+    check('pending status shows the local activity, without loading or a false empty state', await js("!document.querySelector('.main').innerText.includes('Loading activity history') && !document.querySelector('.main').innerText.includes('No changes yet.')"));
     releaseHistory();
-    await until(win, "document.querySelectorAll('.recovery-check').length===0 && document.querySelector('.recovery-body .center-msg')?.textContent.includes('No changes are waiting')", v => v === true);
+    await until(win, "document.querySelectorAll('.recovery-check').length===0 && document.querySelector('.recovery-body .center-msg')?.textContent.includes('No changes are waiting') && document.querySelector('.main').innerText.includes('This is the recorded outcome')", v => v === true, 15000);
     check('completed History refresh removes stale recovery card without a second service query',
-      historyFixture.historyCalls === 1 && historyFixture.localReads >= 2 && historyFixture.unexpectedChecks === 0);
+      historyFixture.polls >= 2 && historyFixture.queries === 1 && historyFixture.localReads >= 2 && historyFixture.unexpectedChecks === 0);
   } finally { releaseHistory(); historyFixture = null; }
   // the dialogs: power-limit guide from the performance center
   await js(`[...document.querySelectorAll('.nav-item')].find((b) => /מרכז ביצועים|Performance center/.test(b.textContent))?.click()`); await wait(1500);

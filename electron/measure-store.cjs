@@ -54,7 +54,15 @@ function createMeasureStore({ file, max = 3000 }) {
     // `actions` (the history, newest first) did to them.
     view(actions) {
       const list = read();
-      return { records: list.slice(0, 200), latest: latestByMetric(list), changes: actionComparisons([].concat(actions || []), list) };
+      const changes = actionComparisons([].concat(actions || []), list);
+      for (const x of changes) {
+        if (x.action === 'clean' && (x.detail.adminError || x.detail.skipped || x.detail.busy?.length)) {
+          // Keep the underlying measurements, without presenting a partial cleanup as an improvement.
+          x.results = [];
+          x.note = 'cleanupPartial';
+        }
+      }
+      return { records: list.slice(0, 200), latest: latestByMetric(list), changes };
     },
     // Local customer-facing report. It uses all retained records so the policy can retain
     // the correct change boundaries; the report itself renders the stated 24-hour period.

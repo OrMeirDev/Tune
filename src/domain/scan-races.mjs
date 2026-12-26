@@ -106,7 +106,7 @@ export async function safeCall(fn) {
   }
 }
 
-export async function runActionWithReload(fn, done) {
+export async function runActionWithReload(fn, done, onReload) {
   let r;
   try {
     r = checkedResult(await fn());
@@ -125,6 +125,7 @@ export async function runActionWithReload(fn, done) {
   const text = typeof out === 'string' ? out : out?.text ?? null;
   let reloadError = null;
   if (out && typeof out === 'object' && out.reload) {
+    onReload?.(text);
     try {
       const settled = await Promise.allSettled([].concat(out.reload));
       const bad = settled.find((s) => s.status === 'rejected');

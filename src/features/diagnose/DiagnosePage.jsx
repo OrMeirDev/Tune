@@ -30,7 +30,7 @@ function sayText(f, t) {
   return s === key ? t(`dx.say.${f.say}`, varsOf(f, t)) : s;
 }
 
-function FindingRow({ f, recs, onAction, busy, prog }) {
+function FindingRow({ f, recs, onAction, busy, prog, applyDisabled }) {
   const t = useT();
   const icon = f.certainty === 'pending' ? <Loader2 size={16} className="spin" /> : f.ok === false ? <AlertTriangle size={16} /> : f.ok === true ? <Check size={16} /> : <HelpCircle size={16} />;
   const a = f.action;
@@ -39,7 +39,7 @@ function FindingRow({ f, recs, onAction, busy, prog }) {
   let button = null;
   if (a?.kind === 'apply' && rec) {
     button = busy === rec.key ? <ProgressPill p={prog[rec.key]} fallback={t('prog.applying')} />
-      : <button className={primary ? 'btn-primary small' : 'btn-ghost'} disabled={!!busy} onClick={() => onAction(a, rec)}>{t('dx.do.apply')}</button>;
+      : <button className={primary ? 'btn-primary small' : 'btn-ghost'} disabled={!!busy || applyDisabled} onClick={() => onAction(a, rec)}>{t('dx.do.apply')}</button>;
   } else if (a?.kind === 'guide' && rec) {
     button = <button className={primary ? 'btn-primary small' : 'btn-ghost'} onClick={() => onAction(a, rec)}><BookOpen size={14} /> {t('cc.how')}</button>;
   } else if (a?.kind === 'go') {
@@ -74,7 +74,7 @@ function verdictText(d, t) {
   return t('dx.v.nothing', { n: d.findings.length });
 }
 
-export function DiagnosePage({ problem, onProblem, recs, gpu, startup, perf, history, sources, service, scanning, go, onApply, onGuide, onInstallService, onRecheck, onMeasure, onExport, measured, busy, prog }) {
+export function DiagnosePage({ problem, onProblem, recs, gpu, startup, perf, history, sources, service, scanning, go, onApply, onGuide, onInstallService, onRecheck, onMeasure, onExport, measured, busy, prog, applyDisabled }) {
   const t = useT();
   const [view, setView] = useState(null);
   const [facts, setFacts] = useState(null);
@@ -140,7 +140,7 @@ export function DiagnosePage({ problem, onProblem, recs, gpu, startup, perf, his
               {d.state === 'found' && d.waiting > 0 && <span className="note"><Loader2 size={12} className="spin" /> {t('dx.stillChecking', { n: d.waiting })}</span>}
             </div>
             {d.state === 'nothingFound' && <div className="finding ok dx-verdict"><Info size={15} /><div>{t('dx.v.nothingNote')}</div></div>}
-            {d.findings.map((f) => <FindingRow key={f.key} f={f} recs={recs} onAction={onAction} busy={busy} prog={prog} />)}
+            {d.findings.map((f) => <FindingRow key={f.key} f={f} recs={recs} onAction={onAction} applyDisabled={applyDisabled} busy={busy} prog={prog} />)}
             {d.limits.length > 0 && <DetailsDisclosure label={t('ui.checkLimits')} className="check-limits">
               {d.limits.map((l) => <p key={l} className="dx-limit"><Info size={13} /> {t(`dx.limit.${l}`)}</p>)}
             </DetailsDisclosure>}

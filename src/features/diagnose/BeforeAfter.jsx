@@ -5,6 +5,7 @@ import { Download, Gauge, Info, TrendingDown, TrendingUp, Minus } from 'lucide-r
 import { DetailsDisclosure } from '../../components/DetailsDisclosure.jsx';
 import { ProgressPill } from '../../components/TaskProgress.jsx';
 import { useT } from '../../i18n.js';
+import { bootPhases } from '../../domain/boot-phases.mjs';
 import { fmtDate } from '../../presentation/format.jsx';
 import { describeChange } from '../history/describeChange.js';
 import { bootKind, fmtDelta, fmtMeasure, metricName } from './measureText.js';
@@ -49,8 +50,9 @@ export function ChangeEffect({ change }) {
 function Latest({ latest }) {
   const t = useT();
   const load = latest.restCpuLoad;
-  const desk = latest.bootToDesktopMs;
-  const after = latest.bootAfterLogonMs;
+  const { bootToDesktopMs: desk, bootAfterLogonMs: after } = bootPhases(latest);
+  const phase = (r, key, metric) => r?.value != null
+    ? t(key, { v: fmtMeasure(r.value, 'ms', t) }) : t('m.' + metric) + ' — ' + t('ba.bootPhaseMissing');
   const restParts = load ? [
     t('ba.rest.load', { v: fmtMeasure(load.value, '%') }),
     latest.restCpuTempC?.value != null && latest.restCpuTempC.at === load.at ? t('ba.rest.temp', { v: fmtMeasure(latest.restCpuTempC.value, '°C') }) : null,
@@ -60,7 +62,7 @@ function Latest({ latest }) {
     <div className="ba-latest">
       <div><b>{t('ba.atRest')}</b> {load ? <>{restParts.join(' · ')} <span className="muted">· {fmtDate(load.at, t)}{load.conditions?.loadBand === 'busy' ? ` · ${t('ba.wasBusy')}` : ''}</span></> : <span className="muted">{t('ba.notYet')}</span>}</div>
       <div><b>{t('ba.lastStart')}</b> {desk || after
-        ? <>{[desk && t('ba.start.desk', { v: fmtMeasure(desk.value, 'ms', t) }), after && t('ba.start.after', { v: fmtMeasure(after.value, 'ms', t) })].filter(Boolean).join(' · ')} <span className="muted">· {fmtDate((desk || after).conditions?.startedAt || (desk || after).at, t)} · {bootKind((desk || after).conditions?.bootType, t)}</span></>
+        ? <>{[phase(desk, 'ba.start.desk', 'bootToDesktopMs'), phase(after, 'ba.start.after', 'bootAfterLogonMs')].join(' · ')} <span className="muted">· {fmtDate((desk || after).conditions?.startedAt || (desk || after).at, t)} · {bootKind((desk || after).conditions?.bootType, t)}</span></>
         : <span className="muted">{t('ba.notYet')}</span>}</div>
     </div>
   );

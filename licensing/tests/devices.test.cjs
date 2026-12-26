@@ -23,6 +23,38 @@ function redeemed(t, options) {
   return { env, unit, home, first };
 }
 
+for (const ended of ['expired', 'revoked']) {
+  test(`reinstall ignores an older ${ended} license on this PC but refuses it by ID`, (t) => {
+    const { env, home, first, unit } = redeemed(t);
+    if (ended === 'expired') env.now.advance(365 * DAY);
+    else { env.service.revokeUnit({ unitId: unit.unitId }); env.now.advance(1); }
+    const token = env.owner('alice@example.com');
+    const next = env.redeem(token, env.order().units[0].code, home);
+    assert.equal(next.result, 'ok');
+    const fresh = reinstall(home);
+    assert.deepEqual(env.recover(token, fresh, { licenseId: first.licenseId }), { result: 'license_inactive', status: ended });
+    assert.equal(env.recover(token, fresh).licenseId, next.licenseId);
+  });
+}
+
+test('multiple valid bindings ask for a choice; paging never binds or replaces a device', (t) => {
+  const { env, home, first, unit } = redeemed(t);
+  const token = env.owner('alice@example.com');
+  const second = env.redeem(token, env.order().units[0].code, home);
+  const fresh = reinstall(home);
+  const listed = env.recover(token, fresh);
+  assert.equal(listed.result, 'license_required');
+  assert.equal(listed.licenses.length, 2);
+  assert.equal(env.store.getDevice(first.deviceId).state, 'active');
+  env.service.revokeUnit({ unitId: unit.unitId });
+  const page = env.recover(token, fresh, { paged: true, choicePage: 0 });
+  assert.equal(page.result, 'license_required');
+  assert.equal(page.licenses[0].licenseId, second.licenseId);
+  assert.equal(env.store.getDevice(second.deviceId).state, 'active');
+  assert.equal(env.recover(token, fresh, { paged: true, choicePage: -1 }).result, 'invalid_request');
+  assert.equal(env.recover(token, fresh, { paged: true, choicePage: 0, licenseId: first.licenseId }).result, 'invalid_request');
+});
+
 test('reinstall on the same PC: same license, a certificate for the new key, the old key retired', (t) => {
   const { env, home, first } = redeemed(t);
   const again = reinstall(home);

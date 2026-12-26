@@ -7,22 +7,43 @@ const APPLYABLE = ['power', 'gamemode', 'hags']; // the settings Tune can change
 
 const STALE = 'results are out of date: scan again';
 
+// All inputs used to select or compare a vendor package. Device enumeration order
+// can change even when the set of adapters has not.
+const machineKey = (h) => JSON.stringify([
+  h?.systemMaker, h?.systemModel, h?.systemSku, h?.boardMaker, h?.boardModel,
+  h?.bios?.version, h?.bios?.date, h?.amdSoftware,
+  [].concat(h?.gpus || []).map(g => JSON.stringify([g?.name, g?.pnp, g?.driverVersion])).sort(),
+]);
+
 function createOffers() {
   const last = {};
+  const generation = {};
+  let hardwareFailed = false;
+  function begin(kind) {
+    stale[kind] = true;
+    generation[kind] = (generation[kind] || 0) + 1;
+    return generation[kind];
+  }
   // A refresh that failed leaves the last results viewable but not actionable: what Windows offered
   // then may no longer be what it offers now, so acting on it waits for a successful scan.
   const stale = {};
   const no = (error) => ({ ok: false, error });
   const fresh = (kind) => !stale[kind];
   return {
+    begin,
     // remember a scan's result: a success replaces the last and makes it actionable; a failure
     // keeps the last for viewing and marks it out of date
-    remember(kind, r) {
+    remember(kind, r, request = begin(kind)) {
+      if (request !== generation[kind]) return no(STALE);
+      if (kind === 'hw' && (!r?.ok || hardwareFailed || (last.hw && machineKey(last.hw) !== machineKey(r.data)))) {
+        // Invalidate in-flight requests too. A late reply for board A must
+        // never create a downloadable offer after changing to board B.
+        begin('gpu'); begin('bios');
+        hardwareFailed = !r?.ok;
+        if (r?.ok) r = { ...r, invalidated: ['gpu', 'bios'] };
+      }
       if (r && r.ok) { last[kind] = r.data; stale[kind] = false; } else {
         stale[kind] = true;
-        // the GPU driver and BIOS offers were found for the hardware the last scan saw; when the
-        // hardware scan fails they wait too, until their own checks succeed again
-        if (kind === 'hw') { stale.gpu = true; stale.bios = true; }
       }
       return r;
     },
@@ -40,7 +61,7 @@ function createOffers() {
       const h = last.hw;
       return h ? { ok: true, data: { gpus: h.gpus || [], amdSoftware: h.amdSoftware || null } } : no('no hardware scan yet');
     },
-    hardware: () => (last.hw ? { ok: true, data: last.hw } : no('no hardware scan yet')),
+    hardware: () => !fresh('hw') ? no(STALE) : last.hw ? { ok: true, data: last.hw } : no('no hardware scan yet'),
 
     // Windows Update drivers offered in the last search
     drivers(ids) {

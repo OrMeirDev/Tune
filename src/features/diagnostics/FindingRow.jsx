@@ -7,7 +7,7 @@ import { useT } from '../../i18n.js';
 import { ltr } from '../../presentation/format.jsx';
 import { recIf, recNote, recTitle, recValue } from './recommendationText.js';
 
-export function CenterRow({ r, bios, onApply, onBiosDownload, onBiosGuide, onGuide, go, busy, prog }) {
+export function CenterRow({ r, bios, onApply, onBiosDownload, onBiosGuide, onGuide, go, busy, prog, applyDisabled, biosDisabled }) {
   const t = useT();
   const isBios = r.key === 'bios';
   const note = isBios && !r.unchecked && bios?.supported
@@ -39,12 +39,12 @@ export function CenterRow({ r, bios, onApply, onBiosDownload, onBiosGuide, onGui
         {r.key === 'microcode' && r.ok === false && <button className="btn-primary" onClick={onBiosGuide}>{t('cc.toBios')}</button>}
         {isBios && !r.unchecked && bios?.supported && bios.newer && (busy === 'bios' ? <ProgressPill p={prog.bios} fallback={t('prog.downloading')} /> : (<>
           <button className="btn-ghost" onClick={onBiosGuide}><Info size={14} /> {t('up.howInstall')}</button>
-          <button className="btn-primary" disabled={!!busy} onClick={onBiosDownload}><Download size={14} /> {t('rc.download')}</button>
+          <button className="btn-primary" disabled={!!busy || biosDisabled} onClick={onBiosDownload}><Download size={14} /> {t('rc.download')}</button>
         </>))}
-        {isBios && !bios && <Loader2 size={15} className="spin" />}
+        {isBios && !bios && !r.unchecked && <Loader2 size={15} className="spin" />}
         {isBios && bios && !bios.supported && <button className="btn-ghost" onClick={() => api.openLink(bios.page || r.link)}><ExternalLink size={14} /> {t('rc.searchMaker')}</button>}
         {r.action && !isBios && (busy === r.key ? <ProgressPill p={prog[r.key]} fallback={t('prog.applying')} />
-          : <button className="btn-primary" disabled={!!busy} onClick={() => onApply(r)}>{t(r.key === 'power' ? 'rc.applyPlan' : 'rc.apply')}</button>)}
+          : <button className="btn-primary" disabled={!!busy || applyDisabled} onClick={() => onApply(r)}>{t(r.key === 'power' ? 'rc.applyPlan' : 'rc.apply')}</button>)}
       </div>
     </div>
   );

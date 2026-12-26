@@ -78,7 +78,7 @@ test('AMD autodetect remains actionable through the real IPC offer gate, never f
     offers, entitlements: { featureOf: () => null },
     sys: { downloadGpuInstaller: async (url, dir) => { calls.push({ url, dir }); return { ok: true, data: 'C:\\test\\amd.exe' }; } },
     settings: { get: () => ({ saveDir: 'C:\\test' }) }, progressTo: () => () => {},
-    shell: { openPath: file => opened.push(file) }, history: { add() {} },
+    shell: { openPath: async file => { opened.push(file); return ''; } }, history: { add() {} },
   });
   assert.equal((await channels['drv:gpuInstaller'].run(gpu.gpu)).ok, true);
   assert.deepEqual(calls, [{ url: gpu.url, dir: 'C:\\test' }]);

@@ -96,10 +96,10 @@ async function performance() {
   const [r, s] = await Promise.all([perfPS(), serviceCall({ op: 'sensors' }, { timeoutMs: 8000 })]);
   if (!r.ok) return r;
   const d = sensorSnapshot(s?.ok ? s.data : null);
-  const windowsGpus = r.data.gpuTemps;
-  Object.assign(r.data, liveCpu(s), { refreshedAt, gpuTemps: windowsGpus });
+  const windowsGpus = [].concat(r.data.gpuTemps || []);
+  Object.assign(r.data, liveCpu(s), { refreshedAt });
   // The service also knows the GPU hot spot; keep Windows' reading when the service isn't there.
-  if ([].concat(d.gpus || []).length) r.data.gpuTemps = mergeGpuReadings([].concat(d.gpus), r.data.gpuTemps);
+  r.data.gpuTemps = mergeGpuReadings(d.gpus, windowsGpus);
   return r;
 }
 

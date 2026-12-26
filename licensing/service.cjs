@@ -12,6 +12,7 @@ const { createLimiter } = require('./rate-limit.cjs');
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+const CHOICE_PAGE_SIZE = 20;
 
 const DEFAULTS = {
   // How long a certificate works without the server. An open business decision: longer means
@@ -259,18 +260,33 @@ function createService({ store, keys, now = Date.now, plans = DEFAULT_PLANS, ...
     const at = now();
     const owner = ownerOf(input && input.ownerToken, at);
     if (!owner) return { result: 'owner_unverified' };
-    const { machineId, licenseId } = input;
+    const { machineId, licenseId, paged = false, choicePage } = input;
     const publicKey = keyOf(input.devicePublicKey);
     if (!isStr(machineId, MACHINE) || !publicKey || (licenseId !== undefined && !isStr(licenseId, ID))) return { result: 'invalid_request' };
+    if (typeof paged !== 'boolean' || (choicePage !== undefined && (!paged || licenseId !== undefined
+        || !Number.isSafeInteger(choicePage) || choicePage < 0 || !Number.isSafeInteger(choicePage * CHOICE_PAGE_SIZE)))) {
+      return { result: 'invalid_request' };
+    }
 
     const outcome = store.transaction(() => {
-      const mine = store.licensesOfOwner(owner.id);
-      // Without a license id: the one this PC already holds, else the owner's only license.
-      const license = licenseId
-        ? mine.find((l) => l.id === licenseId)
-        : mine.find((l) => store.activeDeviceOn(l.id, machineId)) || (mine.length === 1 ? mine[0] : null);
-      if (!license) {
-        return licenseId || mine.length === 0 ? { result: 'not_found' } : { result: 'license_required', licenses: mine.map((l) => licenseSummary(l, at)) };
+      let license;
+      if (licenseId) {
+        license = store.getLicense(licenseId);
+        if (!license || license.ownerId !== owner.id) return { result: 'not_found' };
+      } else {
+        // Explicit paging is read-only, even if the set of eligible licenses has changed.
+        const bound = choicePage === undefined ? store.currentBindings(owner.id, machineId, at) : [];
+        if (bound.length === 1) license = bound[0];
+        else {
+          const page = choicePage ?? 0;
+          const mine = store.licensesOfOwner(owner.id, at, paged ? CHOICE_PAGE_SIZE : -1, page * CHOICE_PAGE_SIZE);
+          if (!mine.length) return { result: 'not_found' };
+          if (mine[0].ownerCount === 1 && choicePage === undefined) license = mine[0];
+          else return {
+            result: 'license_required', licenses: mine.map((l) => licenseSummary(l, at)),
+            ...(paged ? { choicePage: page, choicePages: Math.ceil(mine[0].ownerCount / CHOICE_PAGE_SIZE) } : {}),
+          };
+        }
       }
       const status = statusOf(license, at);
       if (status !== 'active') return { result: 'license_inactive', status };

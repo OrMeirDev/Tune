@@ -10,7 +10,12 @@ export function restoreOutcome(entry) {
   const relevant = entry.action === 'drivers' || entry.action === 'restore'
     || (entry.action === 'serviceOperation' && (d.op === 'drivers' || d.op === 'restore'));
   const data = d.result && typeof d.result === 'object' ? d.result.data : undefined;
-  const candidates = [d.restore, typeof data === 'string' ? data : data && typeof data === 'object' ? data.restore : undefined]
+  if (entry.action === 'restore' || (entry.action === 'serviceOperation' && d.op === 'restore')) {
+    if ((d.operationState && d.operationState !== 'completed') || d.result?.ok === false) return 'unknown';
+    // The legacy 'restore' action was written only for a confirmed creation.
+    if (entry.action === 'restore' && !('restore' in d) && !('result' in d)) return 'created';
+  }
+  const candidates = [d.restore, relevant && typeof data === 'string' ? data : data && typeof data === 'object' ? data.restore : undefined]
     .filter((v) => v !== undefined);
   const known = [...new Set(candidates.filter((v) => KNOWN.includes(v)))];
   if (known.length === 1 && candidates.every((v) => KNOWN.includes(v))) return known[0];

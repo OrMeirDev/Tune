@@ -32,14 +32,16 @@ export function useCommands({ t, act, results, loadService, setServiceAttempt, s
   const biosDownload = () => act('bios', () => api.biosDownload('bios'), () => { setGuide(true); return t('msg.biosDone', { v: bios.latest.version, maker: bios.maker }); });
   const enable = (p) => act(p.id, () => api.enableDevice(p.id), () => ({ text: t('msg.enabled', { name: p.name }), reload: scanDrivers() }), { admin: true });
   const clean = (cats) => act('clean', () => api.junkClean(cats.map((c) => c.key)), (d) => {
-    const reload = loadJunk();
+    const reload = loadJunk('afterChange');
     onMeasured();
-    return { text: t('msg.cleaned', { size: fmtGB(d.freed) }) + onDiskText(d.onDisk, t) + (d.skipped ? t('msg.skipped', { n: d.skipped }) : '') + (d.adminError ? t('msg.adminPartFailed', { e: errText(d.adminError, t) }) : '') + (d.busy?.length ? t('msg.wuBusy') : ''), reload };
+    return { text: t('msg.cleaned', { size: fmtGB(d.freed) }) + onDiskText(d.onDisk, t) + (d.skipped ? t('msg.skipped', { n: d.skipped }) : '') + (d.adminUnknown ? ' ' + t('err.noAnswer') : d.adminError ? t('msg.adminPartFailed', { e: errText(d.adminError, t) }) : '') + (d.busy?.length ? t('msg.wuBusy') : ''), reload };
   }, { admin: cats.some((c) => c.admin) });
-  const toggle = (s, en) => act(s.source + s.key, () => api.startupToggle(s.source, s.key, en), () => ({ text: t(en ? 'msg.startupOn' : 'msg.startupOff', { name: s.name }), reload: loadStartup() }), { admin: s.admin });
-  const apply = (r) => act(r.key, () => api.applyRecommendation(r.key), (d) => ({ text: t(d === 'reboot' ? 'msg.recReboot' : 'msg.recDone', { title: recTitle(r, t) }), reload: loadRecs() }), { admin: r.key === 'hags' });
+  const toggle = (s, en) => act(s.source + s.key, () => api.startupToggle(s.source, s.key, en), () => ({ text: t(en ? 'msg.startupOn' : 'msg.startupOff', { name: s.name }), reload: loadStartup('afterChange') }), { admin: s.admin });
+  const apply = (r) => act(r.key, () => api.applyRecommendation(r.key), (d) => ({ text: t(d === 'reboot' ? 'msg.recReboot' : 'msg.recDone', { title: recTitle(r, t) }), reload: loadRecs('afterChange') }), { admin: r.key === 'hags' });
   const restorePoint = () => act('restore', () => api.createRestorePoint(), (d) => t({ created: 'msg.rpCreatedFull', recent: 'msg.rpRecentFull' }[d] || 'msg.rpUnavailableFull'), { admin: true });
-  const exportHw = (format) => act('export', () => api.exportHardware(format), (file) => t('msg.saved', { file }));
+  const exportHw = (format) => results.locked('hw') || !results.fresh.hw
+    ? Promise.resolve({ ok: false, error: 'hardware not ready' })
+    : act('export', () => api.exportHardware(format), (file) => t('msg.saved', { file }));
   const adminStart = () => act('admin', () => api.adminStart(), () => ({ text: t('msg.adminOn'), reload: loadService() }), { admin: true });
   const adminStop = async () => { await api.adminStop(); setAdminUntil(0); };
   // Only ever from a click (Settings, the sidebar chip, the update notice): Windows asks for approval

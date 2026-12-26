@@ -44,7 +44,15 @@ $result = @(
 const applyRecommendation = (key) => {
   const scripts = {
     // Windows' built-in Balanced plan, by its fixed ID (exists on every Windows).
-    power: { body: "powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e; $result = 'ok'" },
+    power: { body: `
+$target = '381b4222-f694-41f0-9685-ff5bb260df2e'
+powercfg /setactive $target
+if ($LASTEXITCODE -ne 0) { throw 'power plan change not confirmed' }
+$active = [string](powercfg /getactivescheme)
+if ($LASTEXITCODE -ne 0 -or $active -notmatch '(?i)\\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\b' -or $Matches[0] -ne $target) {
+  throw 'power plan change not confirmed'
+}
+$result = 'ok'` },
     gamemode: { body: "New-Item 'HKCU:\\Software\\Microsoft\\GameBar' -Force | Out-Null; Set-ItemProperty 'HKCU:\\Software\\Microsoft\\GameBar' -Name AutoGameModeEnabled -Value 1 -Type DWord; $result = 'ok'" },
   };
   if (key === 'hags') return privileged({ op: 'hags' });

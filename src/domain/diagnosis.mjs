@@ -17,6 +17,9 @@
 //   historical true when a check couldn't run now and the last value ever measured is shown with it
 //              (as history, never judged)
 
+import { performanceReadings } from './performance-readings.mjs';
+import { bootPhases } from './boot-phases.mjs';
+
 export const PROBLEMS = ['slowBoot', 'gameStutter', 'overheating'];
 
 // Thresholds. The start-up and load numbers are Tune's own judgement for a PC with an SSD (no vendor
@@ -76,7 +79,7 @@ const applyOrGo = (r) => (r.action ? { kind: 'apply', rec: r.key } : { kind: 'go
 // The start-up times this check read from Windows. Only these are judged: when this read failed, a
 // start stored by an earlier read is history, and an old "fine" must never stand in for a failed check.
 // `boot` is { facts, current (this read's newest start), last (the newest start ever stored) }.
-const currentBoot = (boot) => (boot?.facts?.timings === 'ok' ? boot.current || {} : {});
+const currentBoot = (boot) => (boot?.facts?.timings === 'ok' ? bootPhases(boot.current) : {});
 const kind = (r) => r.conditions?.bootType || 'unknown';
 const when = (r) => r.conditions?.startedAt || r.at;
 
@@ -91,8 +94,7 @@ function bootTimes({ boot }) {
     const why = ['needsAdmin', 'none', 'busy'].includes(facts.timings) ? facts.timings : 'unavailable';
     const f = unknown('bootToDesktop', why, ['busy', 'unavailable'].includes(why) ? { kind: 'recheck' } : null);
     // the last start ever measured, shown as such: historical, not judged
-    const ld = last.bootToDesktopMs;
-    const la = last.bootAfterLogonMs;
+    const { bootToDesktopMs: ld, bootAfterLogonMs: la } = bootPhases(last);
     if (ld || la) {
       f.historical = true;
       f.vars = { lastDesk: ld ? secs(ld.value) : null, lastAfter: la ? secs(la.value) : null, lastAt: when(ld || la), lastKind: kind(ld || la) };
@@ -100,12 +102,14 @@ function bootTimes({ boot }) {
     return [f];
   }
   const out = [];
-  if (desk && desk.value != null) {
+  if (desk?.value == null) out.push(unknown('bootToDesktop', 'unreadable'));
+  else {
     out.push(desk.value <= LIMITS.bootToDesktopMs
       ? fine('bootToDesktop', 'ok', { s: secs(desk.value), kind: kind(desk), at: when(desk) })
       : problem('bootToDesktop', { impact: desk.value > 2 * LIMITS.bootToDesktopMs ? 'high' : 'medium', certainty: 'measured', say: 'slow', vars: { s: secs(desk.value), kind: kind(desk), at: when(desk) } }));
   }
-  if (after && after.value != null) {
+  if (after?.value == null) out.push(unknown('bootAfterLogon', 'unreadable'));
+  else {
     const vars = { s: secs(after.value), kind: kind(after), at: when(after) };
     out.push(after.value <= LIMITS.bootAfterLogonMs
       ? fine('bootAfterLogon', 'ok', vars)
@@ -145,7 +149,9 @@ function diskSpace(input, impact) {
 }
 
 function gpuDriver({ gpu, sources = {} }) {
-  if (sources.gpu === 'error') return unknown('gpuDriver', 'scanFailed', { kind: 'go', page: 'updates' });
+  if (sources.gpu === 'error' || gpu?.some(g => g.status === 'error' || g.installerKind === 'autodetect')) {
+    return unknown('gpuDriver', 'scanFailed', { kind: 'go', page: 'updates' });
+  }
   if (!gpu) return pending('gpuDriver');
   // the graphics cards Tune checks with their maker (Intel's come through Windows Update)
   const cards = gpu.filter((g) => g.vendor !== 'Intel' && g.latest);
@@ -226,10 +232,9 @@ function cpuRestTemp({ samples, service, scanning }) {
   return fine('cpuRestTemp', 'ok', { t });
 }
 
-function gpuTemp({ perf, scanning }) {
-  if (!perf) return scanning ? pending('gpuTemp') : unknown('gpuTemp', 'unreadable', { kind: 'go', page: 'perf' });
-  const g = [].concat(perf.gpuTemps || []).filter((x) => x && isNum(x.tempC)).sort((a, b) => b.tempC - a.tempC)[0];
-  if (!g) return null; // Windows reports no GPU temperature on this PC
+function gpuTemp({ perf, scanning, samples = [] }) {
+  const g = performanceReadings(samples.at(-1), perf).gpu;
+  if (!g) return scanning && !perf ? pending('gpuTemp') : unknown('gpuTemp', 'unreadable', { kind: 'go', page: 'perf' });
   const vars = { t: Math.round(g.tempC), name: g.name || '' };
   if (g.tempC >= LIMITS.gpuHot) return problem('gpuTemp', { impact: 'high', certainty: 'measured', say: 'hot', vars, action: { kind: 'go', page: 'perf' } });
   if (g.tempC >= LIMITS.gpuWarm) return problem('gpuTemp', { impact: 'medium', certainty: 'measured', say: 'warm', vars, action: { kind: 'go', page: 'perf' } });

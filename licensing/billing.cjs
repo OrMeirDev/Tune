@@ -62,7 +62,7 @@ function createBilling({ configuration, store, now, ownerOf, newId, issueOrder, 
     const owner = ownerOf(input && input.ownerToken, at);
     if (!owner) return { result: 'owner_unverified' };
     if (!valid(input.idempotencyKey, /^[A-Za-z0-9_-]{16,80}$/)) return { result: 'invalid_request' };
-    return store.transaction(() => {
+    const result = store.transaction(() => {
       const prior = store.getCheckoutByRequest(provider, owner.id, input.idempotencyKey);
       if (prior) {
         if (prior.planId !== input.planId) return { result: 'idempotency_conflict' };
@@ -79,9 +79,11 @@ function createBilling({ configuration, store, now, ownerOf, newId, issueOrder, 
       if (!Number.isSafeInteger(expiresAt)) return { result: 'invalid_request' };
       const c = { id: newId('chk'), ownerId: owner.id, requestKey: input.idempotencyKey, planId: input.planId, provider, ...offer, createdAt: at, expiresAt, state: 'pending' };
       store.insertCheckout(c);
-      limiter.hit(owner.id);
       return receipt(c, at);
     });
+    // The in-memory counter cannot roll back with SQLite. Only committed new intents count.
+    if (result.result === 'ok' && !result.replayed) limiter.hit(owner.id);
+    return result;
   }
 
   // A customer can retrieve their own encrypted delivery once paid, never a different owner's.

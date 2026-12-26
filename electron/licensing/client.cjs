@@ -85,6 +85,25 @@ const realTimers = {
 
 const ID = /^[a-z]{3,4}_[0-9a-f]{24}$/;
 const num = (v) => (Number.isFinite(v) ? v : null);
+const CHOICE_PAGE_SIZE = 20;
+
+// Older servers send the complete list. Keep that list in main and only expose one page.
+function choicePageOf(reply) {
+  const choices = (Array.isArray(reply.licenses) ? reply.licenses : []).filter((l) => l && ID.test(l.licenseId)).map((l) => ({
+    licenseId: l.licenseId, planId: typeof l.planId === 'string' ? l.planId.slice(0, 40) : null,
+    codeSuffix: typeof l.codeSuffix === 'string' ? l.codeSuffix.slice(0, 4) : null,
+    status: ['active', 'expired', 'revoked'].includes(l.status) ? l.status : null, expiresAt: num(l.expiresAt),
+  }));
+  if (Number.isSafeInteger(reply.choicePage) && Number.isSafeInteger(reply.choicePages)
+      && reply.choicePage >= 0 && reply.choicePage < reply.choicePages && choices.length <= CHOICE_PAGE_SIZE) {
+    return { choices, choicePage: reply.choicePage, choicePages: reply.choicePages, legacyChoices: null };
+  }
+  choices.sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active'));
+  return {
+    choices: choices.slice(0, CHOICE_PAGE_SIZE), choicePage: 0,
+    choicePages: Math.ceil(choices.length / CHOICE_PAGE_SIZE), legacyChoices: choices,
+  };
+}
 
 // timers: { set(fn, ms), clear(handle) } (injected in tests); onChange: told when the licence changed
 // without the window asking (a background renewal, a release seen in the background).
@@ -218,7 +237,8 @@ function createLicensingClient({ config, api, store, machineId, now = Date.now, 
         lastCheckAt: lic ? num(lic.lastCheckAt) : null,
         lastCheckFailedAt,
       },
-      flow: { step: step(), email: flow.email, ownerExpiresAt: flow.ownerExpiresAt, choices: flow.choices },
+      flow: { step: step(), email: flow.email, ownerExpiresAt: flow.ownerExpiresAt, choices: flow.choices,
+        ...(flow.choices ? { choicePage: flow.choicePage, choicePages: flow.choicePages } : {}) },
       outcome,
       canRetry: !!pending,
       busy,
@@ -267,7 +287,7 @@ function createLicensingClient({ config, api, store, machineId, now = Date.now, 
     };
     const o = { action, result: map[r.result] || 'refused' };
     if (r.result === 'already_redeemed') o.result = r.yours ? 'alreadyYours' : 'alreadyRedeemed';
-    if (r.result === 'owner_unverified') { o.result = 'ownerExpired'; flow = { ...flow, ownerToken: null, ownerExpiresAt: null, challengeId: null }; }
+    if (r.result === 'owner_unverified') { o.result = 'ownerExpired'; flow = { ...flow, ownerToken: null, ownerExpiresAt: null, challengeId: null, choices: null, legacyChoices: null }; }
     if (r.result === 'license_inactive') o.result = r.status === 'revoked' ? 'licenseRevoked' : 'licenseExpired';
     if (r.result === 'device_limit' && Number.isSafeInteger(r.deviceLimit)) o.deviceLimit = r.deviceLimit;
     if (r.result === 'rate_limited' && Number.isSafeInteger(r.retryAfterSeconds)) o.retryAfterSeconds = r.retryAfterSeconds;
@@ -276,14 +296,7 @@ function createLicensingClient({ config, api, store, machineId, now = Date.now, 
     if (r.result === 'license_required') {
       o.result = 'chooseLicense';
       // this owner's own licences only (the server lists nobody else's), each by an id it gave
-      flow = {
-        ...flow,
-        choices: [].concat(r.licenses || []).filter((l) => l && ID.test(l.licenseId)).slice(0, 20).map((l) => ({
-          licenseId: l.licenseId, planId: typeof l.planId === 'string' ? l.planId.slice(0, 40) : null,
-          codeSuffix: typeof l.codeSuffix === 'string' ? l.codeSuffix.slice(0, 4) : null,
-          status: ['active', 'expired', 'revoked'].includes(l.status) ? l.status : null, expiresAt: num(l.expiresAt),
-        })),
-      };
+      flow = { ...flow, ...choicePageOf(r) };
     }
     // the server says this licence ended: kept on this PC (never deleted), shown as ended
     if (r.result === 'license_inactive' && saved && saved.license && action === 'refresh') {
@@ -316,7 +329,7 @@ function createLicensingClient({ config, api, store, machineId, now = Date.now, 
     lastCheckFailedAt = null;
     retryDelay = 0;
     retryAt = null;
-    flow = { ...flow, choices: null };
+    flow = { ...flow, choices: null, legacyChoices: null };
     const w = write(saved);
     const done = { activate: 'activated', recover: 'recovered', refresh: 'refreshed' }[action];
     outcome = w.ok ? { action, result: r.replayed ? 'activated' : done } : { action, result: 'storageFailed' };
@@ -376,14 +389,29 @@ function createLicensingClient({ config, api, store, machineId, now = Date.now, 
     await send('activate', 'redeem', body, dev);
   });
 
-  const recover = (licenseId) => run('recover', async () => {
+  const recover = (licenseId, choicePage) => run('recover', async () => {
     if (!flow.ownerToken) { outcome = { action: 'recover', result: 'ownerUnverified' }; return; }
-    // only a licence the server itself listed for this owner
-    if (licenseId !== undefined && !(flow.choices || []).some((c) => c.licenseId === licenseId)) { outcome = { action: 'recover', result: 'invalidRequest' }; return; }
+    // Only allow a choice shown to this owner. The server checks eligibility again at recovery.
+    if (licenseId !== undefined && !(flow.choices || []).some((c) => c.licenseId === licenseId && c.status === 'active')) {
+      outcome = { action: 'recover', result: 'invalidRequest' }; return;
+    }
+    if (choicePage !== undefined) {
+      if (licenseId !== undefined || !flow.choices || !Number.isSafeInteger(choicePage) || choicePage < 0 || choicePage >= flow.choicePages) {
+        outcome = { action: 'recover', result: 'invalidRequest' }; return;
+      }
+      if (flow.legacyChoices) {
+        const start = choicePage * CHOICE_PAGE_SIZE;
+        flow = { ...flow, choicePage, choices: flow.legacyChoices.slice(start, start + CHOICE_PAGE_SIZE) };
+        outcome = { action: 'recover', result: 'chooseLicense' };
+        pending = null;
+        return;
+      }
+    }
     const dev = await ensureDevice();
     if (!dev.ok) { outcome = { action: 'recover', result: dev.result }; return; }
     await send('recover', 'recover', {
-      ownerToken: flow.ownerToken, machineId: dev.machineId, devicePublicKey: dev.key.publicKey, ...(licenseId ? { licenseId } : {}),
+      ownerToken: flow.ownerToken, machineId: dev.machineId, devicePublicKey: dev.key.publicKey,
+      ...(licenseId ? { licenseId } : { paged: true, ...(choicePage === undefined ? {} : { choicePage }) }),
     }, dev);
   });
 

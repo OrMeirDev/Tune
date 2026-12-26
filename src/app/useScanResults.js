@@ -10,6 +10,11 @@ import { api } from '../api.js';
 import { sourcesFrom } from '../domain/scan-verdict.mjs';
 import { combineCheckResults, createScanController, safeCall } from '../domain/scan-races.mjs';
 
+import { usableSection, validHardware } from '../domain/scan-cache.mjs';
+
+function saveCache(key, data) {
+  try { Promise.resolve(api.cacheSet?.(key, data)).catch(() => {}); } catch { /* optional cache */ }
+}
 const ALL_KEYS = ['hw', 'wu', 'gpu', 'bios', 'junk', 'startup', 'recs', 'perf'];
 
 export function useScanResults({ setMsg }) {
@@ -28,6 +33,7 @@ export function useScanResults({ setMsg }) {
   const [pending, setPending] = useState({});
   const [reloadErrors, setReloadErrors] = useState({});
 
+  const [hwAt, setHwAt] = useState(null);
   const controllerRef = useRef(null);
   if (!controllerRef.current) {
     controllerRef.current = createScanController({
@@ -39,21 +45,29 @@ export function useScanResults({ setMsg }) {
 
   const markFresh = useCallback((key, value) => {
     setFresh((f) => ({ ...f, [key]: true }));
-    api.cacheSet?.(key, value);
+    saveCache(key, value);
   }, []);
   const stale = (key) => !!fromCache[key] && !fresh[key];
   const isPending = (key) => !!pending[key];
   const locked = (key) => stale(key) || isPending(key) || sources[key] === 'error';
 
-  const checked = useCallback((key, ok, error) => {
-    setSources((s) => ({ ...s, [key]: ok ? 'ok' : 'error' }));
+  const checked = useCallback((key, ok, error, status) => {
+    setSources((s) => ({ ...s, [key]: status || (ok ? 'ok' : 'error') }));
     setReloadErrors((e) => ({ ...e, [key]: ok ? null : (error || 'check failed') }));
     if (!ok) setFromCache((c) => { if (!c[key]) return c; const next = { ...c }; delete next[key]; return next; });
   }, []);
 
+  const scans = useRef({});
   const loadOne = useCallback(async (key, fetchFn, apply, pre) => {
     const g = Number.isInteger(pre) ? controller.adopt(key, pre) : controller.begin(key);
-    const r = await safeCall(fetchFn);
+    // A read started before a mutation can never verify its outcome.
+    if (!scans.current[key] || pre === 'afterChange') {
+      const next = safeCall(fetchFn).finally(() => {
+        if (scans.current[key] === next) delete scans.current[key];
+      });
+      scans.current[key] = next;
+    }
+    const r = await scans.current[key];
     const current = controller.settle(key, g, { fresh: !!r.ok });
     if (!current) return r;
     if (r.ok) { const v = apply(r.data); markFresh(key, v); }
@@ -64,95 +78,121 @@ export function useScanResults({ setMsg }) {
   const loadJunk = useCallback((pre) => loadOne('junk', () => api.junkScan(), (d) => { const v = [].concat(d || []); setJunk(v); return v; }, pre), [loadOne]);
   const loadStartup = useCallback((pre) => loadOne('startup', () => api.startupList(), (d) => { const v = [].concat(d || []); setStartup(v); return v; }, pre), [loadOne]);
   const loadRecs = useCallback((pre) => loadOne('recs', () => api.recommendations(), (d) => { const v = [].concat(d || []); setRecs(v); return v; }, pre), [loadOne]);
-  const loadPerf = useCallback(async (pre) => {
+  // Coalesce clicks before React has committed the disabled button. A full scan
+  // may adopt a pending read, but only the newest generation can publish it.
+  const perfRead = useRef(null);
+  const loadPerf = useCallback((pre) => {
     const g = Number.isInteger(pre) ? controller.adopt('perf', pre) : controller.begin('perf');
-    const r = await safeCall(() => api.performance());
-    if (controller.settle('perf', g, { fresh: r.ok === true })) {
-      if (r.ok) setPerf(r.data);
-      checked('perf', r.ok, r.error);
+    if (!perfRead.current) {
+      perfRead.current = safeCall(() => api.performance()).finally(() => { perfRead.current = null; });
     }
-    return r;
+    return perfRead.current.then((response) => {
+      const r = response.ok && (!response.data || typeof response.data !== 'object' || Array.isArray(response.data))
+        ? { ok: false, error: 'missing snapshot' } : response;
+      if (controller.settle('perf', g, { fresh: r.ok === true })) {
+        if (r.ok) setPerf(r.data);
+        checked('perf', r.ok, r.error);
+      }
+      return r;
+    });
   }, [controller, checked]);
+
+  const readHardware = useCallback(async (generation) => {
+    let h = await safeCall(() => api.scanHardware());
+    if (h.ok && !validHardware(h.data)) h = { ok: false, error: 'invalid hardware' };
+    if (!controller.settle('hw', generation, { fresh: !!h.ok })) return null;
+    if (h.ok) {
+      setHw(h.data); markFresh('hw', h.data); setHwAt(Date.now());
+    }
+    checked('hw', h.ok, h.error);
+    return h;
+  }, [controller, checked, markFresh]);
+
+  // Publish each source when ready. Only the final verdict waits for all checks.
+  const getDrivers = useCallback(async (key, gen, h, showError) => {
+    const req = { wu: () => api.driverUpdates(), gpu: () => api.gpuCheck(), bios: () => api.biosCheck() };
+    const r = key === 'wu' || h.ok ? await safeCall(req[key]) : { ok: false };
+    if (!controller.settle(key, gen, { fresh: !!r.ok })) return r;
+    const status = sourcesFrom({ hw: h, [key]: r })[key];
+    if (r.ok) {
+      const value = key === 'bios' ? r.data : [].concat(r.data || []);
+      const publish = { wu: setWu, gpu: setGpu, bios: setBios };
+      publish[key](value);
+      markFresh(key, value);
+    } else if (key === 'gpu') {
+      setGpu(null);
+      setFresh(f => ({ ...f, gpu: false }));
+    } else if (key === 'bios') setBios(null);
+    else setWu(null);
+    checked(key, status !== 'error', r.error, status);
+    if (key === 'wu' && showError) {
+      if (r.ok) setMsg(m => (['msg.wuFailed','msg.wuPartial'].includes(m?.key) ? null : m));
+      else if (r.resultCode != null) setMsg({ kind: 'err', key: 'msg.wuPartial', vars: { code: r.resultCode, n: r.warningCount || 0 } });
+      else setMsg({ kind: 'err', key: 'msg.wuFailed', vars: { e: r.error } });
+    }
+    return status === 'error' && r.ok ? { ok: false, error: 'incomplete check' } : r;
+  }, [controller, checked, markFresh, setMsg]);
 
   const scanDrivers = useCallback(async () => {
     const gens = controller.beginAll(['hw', 'wu']);
-    const h = await safeCall(() => api.scanHardware());
-    if (controller.settle('hw', gens.hw, { fresh: !!h.ok })) {
-      if (h.ok) { setHw(h.data); markFresh('hw', h.data); }
-      checked('hw', h.ok, h.error);
-    }
-    const w = await safeCall(() => api.driverUpdates());
-    if (!controller.settle('wu', gens.wu, { fresh: !!w.ok })) return combineCheckResults(h, w);
-    if (w.ok) { setWu([].concat(w.data || [])); markFresh('wu', [].concat(w.data || [])); }
-    checked('wu', w.ok, w.error);
+    const h = await readHardware(gens.hw);
+    if (!h) return { ok: false, error: 'superseded' };
+    const invalid = ['bios', 'gpu'].filter(k => !h.ok || h.invalidated?.includes(k));
+    if (invalid.includes('bios')) setBios(null);
+    if (invalid.includes('gpu')) setGpu(null);
+    const extras = invalid.map(k => {
+      saveCache(k, null);
+      return getDrivers(k, controller.begin(k), h, false);
+    });
+    const [w, ...vendors] = await Promise.all([getDrivers('wu', gens.wu, h, false), ...extras]);
+    if (vendors.some(x => !x.ok)) return combineCheckResults(h, w, ...vendors);
     return combineCheckResults(h, w);
-  }, [controller, markFresh, checked]);
+  }, [controller, readHardware, getDrivers]);
 
   const fullScan = useCallback(async () => {
     const epoch = controller.beginScan();
-    const gens = controller.beginAll(ALL_KEYS); // before any await
+    const gens = controller.beginAll(ALL_KEYS);
     const step = (n, label) => { if (controller.isCurrentScan(epoch)) setScan((s) => ({ ...s, running: true, step: n, label })); };
     const optimize = Promise.all([loadJunk(gens.junk), loadStartup(gens.startup), loadRecs(gens.recs), loadPerf(gens.perf)]);
     step(1, 'scan.s1');
-    const h = await safeCall(() => api.scanHardware());
-    if (controller.settle('hw', gens.hw, { fresh: !!h.ok }) && h.ok) { setHw(h.data); markFresh('hw', h.data); }
+    const h = await readHardware(gens.hw);
+    if (!controller.isCurrentScan(epoch)) return;
     step(2, 'scan.s2');
-    const [w, g, b] = await Promise.all([
-      safeCall(() => api.driverUpdates()),
-      h.ok ? safeCall(() => api.gpuCheck()) : Promise.resolve({ ok: false }),
-      h.ok ? safeCall(() => api.biosCheck()) : Promise.resolve({ ok: false }),
-    ]);
-    if (controller.settle('wu', gens.wu, { fresh: !!w.ok })) {
-      if (w.ok) {
-        setWu([].concat(w.data || [])); markFresh('wu', [].concat(w.data || []));
-        setMsg((m) => (m?.key === 'msg.wuFailed' ? null : m));
-      } else if (controller.isCurrentScan(epoch)) setMsg({ kind: 'err', key: 'msg.wuFailed', vars: { e: w.error } });
+    if (h) {
+      await Promise.all(['wu', 'gpu', 'bios'].map(k => getDrivers(k, gens[k], h, true)));
+    } else {
+      for (const k of ['wu','gpu','bios']) if (controller.settle(k, gens[k])) checked(k, false, 'superseded');
     }
-    if (controller.settle('gpu', gens.gpu, { fresh: !!g.ok }) && g.ok) { setGpu([].concat(g.data || [])); markFresh('gpu', [].concat(g.data || [])); }
-    if (controller.settle('bios', gens.bios, { fresh: !!b.ok }) && b.ok) { setBios(b.data); markFresh('bios', b.data); }
-    const outcomes = sourcesFrom({ hw: h, wu: w, gpu: g, bios: b });
-    setSources((s) => {
-      const next = { ...s };
-      for (const key of ['hw', 'wu', 'gpu', 'bios']) if (guard.isCurrent(key, gens[key])) next[key] = outcomes[key];
-      return next;
-    });
-    setReloadErrors((e) => {
-      const next = { ...e };
-      const errs = { hw: h.error, wu: w.error, gpu: g.error, bios: b.error };
-      for (const key of ['hw', 'wu', 'gpu', 'bios']) if (guard.isCurrent(key, gens[key])) next[key] = outcomes[key] === 'error' ? (errs[key] || 'check failed') : null;
-      return next;
-    });
-    setFromCache((c) => {
-      const next = { ...c };
-      for (const key of ['hw', 'wu', 'gpu', 'bios']) {
-        if (guard.isCurrent(key, gens[key]) && outcomes[key] === 'error') delete next[key];
-      }
-      return next;
-    });
     step(3, 'scan.s3');
     await optimize;
-    if (!controller.isCurrentScan(epoch)) return; // newer scan owns progress/end/cache
+    if (!controller.isCurrentScan(epoch)) return;
     const at = Date.now();
     setScan((s) => ({ ...s, running: false, at }));
-    api.cacheSet?.('scanAt', at);
-  }, [controller, guard, loadJunk, loadStartup, loadRecs, loadPerf, markFresh, setMsg]);
+    saveCache('scanAt', at);
+  }, [controller, loadJunk, loadStartup, loadRecs, loadPerf, readHardware, getDrivers, checked]);
 
   const showCached = useCallback(async () => {
     const atRequest = guard.snapshot(ALL_KEYS);
-    const c = (await api.cacheGet?.().catch(() => null)) || {};
+    let c;
+    try { c = await api.cacheGet?.(); } catch { return; }
+    if (!c || typeof c !== 'object' || (c.schema != null && c.schema !== 1)) return;
     const keys = {};
     const use = (key, set) => {
-      if (c[key] != null && guard.canApplyCached(key, atRequest)) { set(c[key]); keys[key] = true; }
+      if (usableSection(key, c[key]) && guard.canApplyCached(key, atRequest)) {
+        set(c[key]); keys[key] = true;
+        const at = c.hwAt ?? c.scanAt;
+        if (key === 'hw' && Number.isFinite(at) && at > 0 && at <= Date.now()) setHwAt(at);
+      }
     };
     use('hw', setHw); use('wu', setWu); use('gpu', setGpu); use('bios', setBios);
     use('junk', setJunk); use('startup', setStartup); use('recs', setRecs);
     setFromCache((prev) => ({ ...prev, ...keys }));
-    if (c.scanAt && !guard.hasFresh('wu')) setScan((s) => ({ ...s, at: c.scanAt }));
+    if (Number.isFinite(c.scanAt) && !guard.hasFresh('wu')) setScan((s) => ({ ...s, at: c.scanAt }));
   }, [guard]);
 
   return {
     hw, wu, gpu, bios, sources, scan, junk, startup, perf, recs, fresh, stale,
-    pending, isPending, locked, reloadErrors,
+    pending, isPending, locked, reloadErrors, hwAt,
     setJunk, setPerf, setRecs,
     loadJunk, loadStartup, loadPerf, loadRecs, scanDrivers, fullScan, showCached,
   };

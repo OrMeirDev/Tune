@@ -109,7 +109,7 @@ async function privileged(req, opts) {
 // The local view also supplies conservative comparison boundaries for unconfirmed changes.
 function operationHistoryView(history = []) {
   if (!operationStore) return [];
-  const recorded = new Set(history.filter(h => h.action !== 'serviceOperation').map(h => h.detail?.operationId).filter(Boolean));
+  const recorded = new Set(history.filter(h => h && h.action !== 'serviceOperation').map(h => h.detail?.operationId).filter(Boolean));
   return operationStore.read().filter(r => !recorded.has(r.id) && r.result?.code !== 'notStarted').map(r => ({
     id: r.id, action: 'serviceOperation', at: r.startedAt,
     detail: { operationId: r.id, op: r.op, operationState: r.state, result: r.result || null },

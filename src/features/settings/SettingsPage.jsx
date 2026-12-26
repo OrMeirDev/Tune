@@ -49,7 +49,7 @@ export function SettingsPage({ version, status, onCheck, settings, onPickDir, on
         <h2 className="settings-group-title">{t('ui.application')}</h2>
         <div className="setting">
           <div><div className="setting-title">{t('se.updates')}</div><div className="row-meta">{t('se.versionLine', { v: version || '…', msg })}</div></div>
-          <button className="btn-ghost" onClick={onCheck}><RefreshCw size={14} /> {t('se.check')}</button>
+          <button className="btn-ghost" disabled={['checking', 'downloading', 'ready'].includes(status?.state)} onClick={onCheck}><RefreshCw size={14} /> {t('se.check')}</button>
         </div>
         <div className="setting">
           <div><div className="setting-title">{t('se.saveDir')}</div><div className="row-meta path-text" dir="ltr">{settings?.saveDir || '…'}</div><DetailsDisclosure context={t('se.saveDir')}><p>{t('se.saveDirNote')}</p></DetailsDisclosure></div>

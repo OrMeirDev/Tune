@@ -60,7 +60,7 @@ function world({ policy = 'open', license = () => ({ state: 'none', features: []
       .map((m) => [m, (...args) => { calls.push([`licensing.${m}`, ...args]); return ok({ license: { state: 'none' } }); }])),
     entitlements: (() => { const e = createEntitlements({ policy, license }); return { check: e.check, featureOf: (c) => FEATURE_OF[c] || null }; })(),
     settings: { get: () => ({ saveDir: 'C:\\dl' }), save: () => {}, pickDir: () => {} },
-    shell: { openPath: (p) => opened.push(p), showItemInFolder: (p) => opened.push(p), openExternal: (u) => opened.push(u) },
+    shell: { openPath: async (p) => { opened.push(p); return ''; }, showItemInFolder: (p) => opened.push(p), openExternal: (u) => opened.push(u) },
     cache: { read: () => ({}), write: () => {} },
     updater: { check: () => false, download: () => null, install: () => {} },
     appVersion: () => '1.2.4', serviceDir: () => '', exportHardware: (hw, f) => ok(`${hw.boardModel}.${f}`),

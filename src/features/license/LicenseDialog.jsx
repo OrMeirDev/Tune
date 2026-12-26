@@ -26,6 +26,8 @@ export function LicenseDialog({ lic, working, call, onClose }) {
 
   const submit = (fn) => (e) => { e.preventDefault(); if (!working) run(fn); };
   const startOver = () => { setCode(''); setSerial(''); setChoice(null); run(() => api.licenseReset()); };
+  const changePage = (page) => { setChoice(null); run(() => api.licenseRecover(undefined, page)); };
+  const canRecover = flow.choices?.some((c) => c.licenseId === choice && c.status === 'active');
 
   return (
     <DialogFrame onClose={onClose} labelledBy={titleId} className="license-dialog">
@@ -80,11 +82,18 @@ export function LicenseDialog({ lic, working, call, onClose }) {
                 <legend>{t('lic.choose')}</legend>
                 {flow.choices.map((c) => (
                   <label key={c.licenseId}>
-                    <input type="radio" name="lic-choice" value={c.licenseId} checked={choice === c.licenseId} onChange={() => setChoice(c.licenseId)} />
-                    <span dir="ltr">{c.planId}{c.codeSuffix ? ` ···${c.codeSuffix}` : ''}</span> · {t(`lic.choiceStatus.${c.status || 'active'}`)}
+                    <input type="radio" name="lic-choice" value={c.licenseId} disabled={working || c.status !== 'active'} checked={canRecover && choice === c.licenseId} onChange={() => setChoice(c.licenseId)} />
+                    <span dir="ltr">{c.planId}{c.codeSuffix ? ` ···${c.codeSuffix}` : ''}</span> · {t(`lic.choiceStatus.${c.status || 'unknown'}`)}
                   </label>
                 ))}
-                <button type="button" className="btn-primary small" disabled={working || !choice} onClick={() => run(() => api.licenseRecover(choice))}>{t('lic.recoverThis')}</button>
+                {flow.choicePages > 1 && (
+                  <div className="lic-row">
+                    <button type="button" className="btn-ghost small" disabled={working || flow.choicePage === 0} onClick={() => changePage(flow.choicePage - 1)}>{t('lic.previous')}</button>
+                    <span role="status">{t('lic.page', { n: flow.choicePage + 1, total: flow.choicePages })}</span>
+                    <button type="button" className="btn-ghost small" disabled={working || flow.choicePage + 1 >= flow.choicePages} onClick={() => changePage(flow.choicePage + 1)}>{t('lic.next')}</button>
+                  </div>
+                )}
+                <button type="button" className="btn-primary small" disabled={working || !canRecover} onClick={() => run(() => api.licenseRecover(choice))}>{t('lic.recoverThis')}</button>
               </fieldset>
             )}
           </>)}

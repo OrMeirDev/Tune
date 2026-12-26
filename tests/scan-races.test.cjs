@@ -249,7 +249,12 @@ test('static wiring: epoch gates step/end/cache; updates/rec guards per dependen
   }
   const app = read('src/App.jsx');
   assert.match(app, /actionGuardDisabled\(sources, locked, keys\)/);
-  assert.match(app, /\['recs', 'gpu', 'bios', 'junk', 'startup'\]\.some\(locked\)/);
+  assert.equal(app.split("applyDisabled={actionGuardDisabled(sources, locked, ['recs'])}").length - 1, 2);
+  assert.ok(app.includes("biosDisabled={actionGuardDisabled(sources, locked, ['hw', 'bios'])}"));
+  const finding = read('src/features/diagnostics/FindingRow.jsx');
+  assert.ok(finding.includes('disabled={!!busy || biosDisabled} onClick={onBiosDownload}'));
+  assert.ok(finding.includes('disabled={!!busy || applyDisabled} onClick={() => onApply(r)}'));
+  assert.ok(read('src/features/diagnose/DiagnosePage.jsx').includes('disabled={!!busy || applyDisabled} onClick={() => onAction(a, rec)}'));
 });
 test('bad IPC success flags never authorize a fresh result or success callback', async () => {
   const {safeCall,runActionWithReload}=await load();

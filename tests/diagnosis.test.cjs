@@ -26,7 +26,7 @@ const recs = (over = {}) => [
 ].map((r) => ({ ...r, ...(over[r.key] || {}) }));
 const healthy = () => ({
   recs: recs(), gpu: [{ vendor: 'NVIDIA', latest: '581.42', newer: false }], startup: Array.from({ length: 6 }, () => ({ enabled: true })),
-  perf: { gpuTemps: [{ name: 'RTX 4070', tempC: 41 }] }, samples: samples(15, { cpuLoad: 6, cpuTempC: 42, ramUsedBytes: 7e9 }),
+  perf: { refreshedAt: new Date().toISOString(), gpuTemps: [{ name: 'RTX 4070', tempC: 41 }] }, samples: samples(15, { cpuLoad: 6, cpuTempC: 42, ramUsedBytes: 7e9 }),
   sources: { recs: 'ok', startup: 'ok', gpu: 'ok' }, boot: boot(18000, 25000), service: { running: true, current: true }, scanning: false,
 });
 const keys = (d, ok) => d.findings.filter((f) => f.ok === ok).map((f) => f.key);
@@ -136,7 +136,7 @@ test('heat: thresholds at rest and at any load; the hot-CPU fix points at the po
   const hot = at(93, 90);
   assert.equal(hot.findings.find((f) => f.key === 'cpuRestTemp').say, 'notAtRest', 'never at rest: rest temperature not judged');
   assert.deepEqual(hot.findings.find((f) => f.key === 'cpuHot').action, { kind: 'guide', rec: 'powerLimit' });
-  const gpuHot = diagnose('overheating', { ...healthy(), perf: { gpuTemps: [{ name: 'RX 7900', tempC: 88 }] } });
+  const gpuHot = diagnose('overheating', { ...healthy(), perf: { refreshedAt: new Date().toISOString(), gpuTemps: [{ name: 'RX 7900', tempC: 88 }] } });
   assert.equal(gpuHot.findings.find((f) => f.key === 'gpuTemp').impact, 'high');
 });
 

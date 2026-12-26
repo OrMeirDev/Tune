@@ -70,10 +70,10 @@ export default function App() {
 
   // The scan results and how they are fetched (app/useScanResults.js).
   const results = useScanResults({ setMsg });
-  const { hw, wu, gpu, bios, sources, scan, junk, startup, perf, recs, fresh, stale, locked, reloadErrors, setJunk, setPerf, setRecs, loadJunk, loadStartup, loadPerf, loadRecs, fullScan, showCached } = results;
+  const { hw, wu, gpu, bios, sources, scan, junk, startup, perf, recs, fresh, stale, locked, setRecs, loadJunk, loadStartup, loadPerf, loadRecs, fullScan, showCached } = results;
   // Actions that change the system, one at a time (app/useOperations.js), and what each button does
   // (app/useCommands.js).
-  const { busy, prog, act, lockWhile, reloadError } = useOperations({ t, service, adminUntil, setAdminUntil, setMsg });
+  const { busy, prog, act, lockWhile, reloading, startedAt } = useOperations({ t, service, adminUntil, setAdminUntil, setMsg });
   const loadService = useCallback(async () => setService(await api.serviceStatus()), []);
   const {
     installDrivers, gpuInstall, biosDownload, enable, clean, toggle, apply, restorePoint, exportHw,
@@ -119,7 +119,15 @@ export default function App() {
     return () => { offUpdate(); };
   }, [fullScan, loadService, showCached]);
 
-  const updatesCount = (wu?.length || 0) + (gpu || []).filter((g) => g.newer && g.url).length + (bios?.supported && bios.newer ? 1 : 0);
+  const checkAppUpdate = async () => {
+    setAppUpdate({ state: 'checking' });
+    try {
+      const result = await api.checkAppUpdate();
+      if (result !== true) setAppUpdate({ state: result === false ? 'dev' : 'error' });
+    } catch { setAppUpdate({ state: 'error' }); }
+  };
+
+  const updatesCount = (wu?.length || 0) + (gpu || []).filter((g) => g.newer && g.url && g.installerKind !== 'autodetect').length + (bios?.supported && bios.newer && bios.latest?.url ? 1 : 0);
   const verdict = scanVerdict({ running: scan.running, sources, total: updatesCount });
   const scanIncomplete = verdict.failed.length > 0 || verdict.state === 'pending';
   // A message stored as a key (from the scan) is translated when shown.
@@ -154,38 +162,40 @@ export default function App() {
         </aside>
         <main className="main" data-page={page}>
           {(STALE_KEYS[page] || []).some(stale) && <div className="page-context"><span className="stale-chip"><Loader2 size={12} className="spin" /> {t('stale.updating')}</span></div>}
-          <UpdateBanner status={appUpdate} />
+          <UpdateBanner status={appUpdate} busy={busy} onError={(code) => setMsg({ kind: 'err', key: code === 'busy' ? 'upd.wait' : 'se.upd.error' })} />
+          {reloading && <div className="page-context" role="status"><span className="stale-chip"><Loader2 size={12} className="spin" /> {t('msg.refreshing')}</span></div>}
           <Banner msg={shownMsg} onClose={() => setMsg(null)} />
-          {page === 'updates' && <UpdatesPage hw={hw} wu={wu} gpu={gpu} bios={bios} sources={sources} scan={scan} soundKey={settings?.sound !== false && fresh.wu && !scan.running ? scan.at : null} busy={lockWhile(scan.running)} guard={(keys) => actionGuardDisabled(sources, locked, keys)} onScan={fullScan} onInstall={installDrivers} onGpu={gpuInstall} onBiosDownload={biosDownload} onGuide={() => setGuide(true)} onEnable={enable} prog={prog} />}
-          {page === 'hardware' && <HardwarePage hw={hw} onExport={exportHw} />}
+          {page === 'updates' && <UpdatesPage autoDetectReady={!!fresh.gpu && !locked('hw') && !results.pending.gpu} hw={hw} wu={wu} gpu={gpu} bios={bios} sources={sources} scan={scan} soundKey={settings?.sound !== false && fresh.wu && !scan.running ? scan.at : null} busy={lockWhile(scan.running)} guard={(keys) => actionGuardDisabled(sources, locked, keys)} onScan={fullScan} onInstall={installDrivers} onGpu={gpuInstall} onBiosDownload={biosDownload} onGuide={() => setGuide(true)} onEnable={enable} prog={prog} />}
+          {page === 'hardware' && <HardwarePage hw={hw} at={results.hwAt} failed={sources.hw === 'error'} retry={fullScan} scanning={scan.running} busy={busy} canExport={!!fresh.hw && !locked('hw') && (!busy || busy === 'refreshing')} onExport={exportHw} />}
           {page === 'diagnose' && (
             <DiagnosePage
               problem={problem} onProblem={setProblem} recs={recs} gpu={gpu} startup={startup} perf={perf} history={history} sources={sources} service={service}
               scanning={scan.running} go={setPage} onApply={apply} onGuide={setSettingGuide} onInstallService={installService}
               onRecheck={() => Promise.all([loadStartup(), loadRecs(), loadPerf()])} onMeasure={measureRest} onExport={exportMeasurements} measured={measured}
-              busy={lockWhile(locked('recs') || locked('gpu') || locked('startup'))} prog={prog}
+              busy={busy} applyDisabled={actionGuardDisabled(sources, locked, ['recs'])} prog={prog}
             />
           )}
           {page === 'overview' && <OverviewPage junk={junk} startup={startup} perf={perf} live={live} recs={recs && centerItems({ recs, bios, gpu, junk, startup, live, history, sources })} go={setPage} onProblem={pickProblem} sources={sources} />}
-          {page === 'clean' && <CleanPage junk={junk} failed={sources.junk === 'error'} onRescan={() => loadJunk()} onClean={clean} busy={lockWhile(locked('junk'))} />}
+          {page === 'clean' && <CleanPage progress={prog.clean} startedAt={startedAt} junk={junk} failed={sources.junk === 'error'} pending={!!results.pending.junk} onRescan={() => loadJunk()} onClean={clean} busy={lockWhile(locked('junk'))} />}
           {page === 'startup' && <StartupPage startup={startup} failed={sources.startup === 'error'} onToggle={toggle} busy={lockWhile(locked('startup'))} prog={prog} />}
-          {page === 'perf' && <PerfPage perf={perf} live={live} history={history} service={service} onRefresh={() => { setPerf(null); loadPerf(); }} onInstallService={installService} busy={busy} />}
+          {page === 'perf' && <PerfPage perf={perf} failed={sources.perf === 'error'} pending={!!results.pending.perf} live={live} history={history} service={service} onRefresh={() => loadPerf()} onInstallService={installService} busy={busy} />}
           {page === 'recs' && (
             <CenterPage
               recs={recs} bios={bios} gpu={gpu} junk={junk} startup={startup} live={live} history={history} sources={sources} service={service} go={setPage}
               onInstallService={installService} onRefresh={() => { setRecs(null); loadRecs(); }}
               onApply={apply} onBiosDownload={biosDownload} onBiosGuide={() => (bios?.latest ? setGuide(true) : setPage('updates'))}
-              onGuide={setSettingGuide} busy={lockWhile(['recs', 'gpu', 'bios', 'junk', 'startup'].some(locked))} prog={prog}
+              onGuide={setSettingGuide} busy={busy} applyDisabled={actionGuardDisabled(sources, locked, ['recs'])}
+              biosDisabled={actionGuardDisabled(sources, locked, ['hw', 'bios'])} prog={prog}
             />
           )}
           {page === 'history' && <HistoryPage busy={busy} onRestorePoint={restorePoint} onExportReport={exportCustomerReport} measured={measured} />}
-          {page === 'settings' && <SettingsPage version={version} status={appUpdate} settings={settings} onLang={setLang} onSound={async (on) => setSettings(await api.setSound(on))} service={service} serviceAttempt={serviceAttempt} onInstallService={installService} onRemoveService={removeService} busy={busy} prog={prog} onPickDir={async () => setSettings(await api.pickSaveDir())} onOnboarding={onboardingDecision} onRerunOnboarding={() => { if (!busy) { setOnboardingDismissed(false); setOnboardingOpen(true); } }} onCheck={async () => { setAppUpdate({ state: 'checking' }); if (!(await api.checkAppUpdate())) setAppUpdate({ state: 'dev' }); }} />}
+          {page === 'settings' && <SettingsPage version={version} status={appUpdate} settings={settings} onLang={setLang} onSound={async (on) => setSettings(await api.setSound(on))} service={service} serviceAttempt={serviceAttempt} onInstallService={installService} onRemoveService={removeService} busy={busy} prog={prog} onPickDir={async () => setSettings(await api.pickSaveDir())} onOnboarding={onboardingDecision} onRerunOnboarding={() => { if (!busy) { setOnboardingDismissed(false); setOnboardingOpen(true); } }} onCheck={checkAppUpdate} />}
         </main>
         {onboardingOpen && settings && (
           <OnboardingDialog settings={settings} onLang={setLang} onDecision={onboardingDecision}
             onClose={() => { setOnboardingOpen(false); setOnboardingDismissed(true); }} />
         )}
-        {!onboardingOpen && guide && bios?.latest && <BiosGuide bios={bios} onClose={() => setGuide(false)} onDownload={biosDownload} busy={busy === 'bios'} prog={prog.bios} />}
+        {!onboardingOpen && guide && bios?.latest && <BiosGuide bios={bios} onClose={() => setGuide(false)} onDownload={biosDownload} busy={!!busy || actionGuardDisabled(sources, locked, ['hw', 'bios'])} prog={prog.bios} />}
         {!onboardingOpen && settingGuide && <SettingGuide item={settingGuide} boardMaker={hw?.boardMaker} onClose={() => setSettingGuide(null)} />}
         {!onboardingOpen && service?.notice && !noticeClosed && (
           <ServiceUpdateNotice service={service} busy={busy}

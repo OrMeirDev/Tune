@@ -77,18 +77,22 @@ const validRecord = (r) => !!r && typeof r === 'object' && !!METRICS[r.metric] &
 
 // The rest measurement from readings taken a couple of seconds apart. `sensor` says why there was
 // no CPU temperature when none came back ('noService', or the service's own note).
-function summarizeRest(samples, { at, seconds, sensor }) {
+function summarizeRest(samples, { at, seconds, sensor, expected = samples.length, everyMs }) {
   const loads = samples.map((s) => s.cpuLoad).filter(isNum);
   const temps = samples.map((s) => s.cpuTempC).filter(isNum);
   const ram = samples.map((s) => s.ramUsedBytes).filter(isNum);
   const enough = loads.length >= MIN_REST_SAMPLES;
   const load = enough ? median(loads) : null;
-  const conditions = { loadBand: load == null ? null : load < REST_LOAD ? 'rest' : 'busy', seconds, samples: loads.length };
-  const base = { at, method: 'restSampling', conditions };
+  const base = { at, method: 'restSampling' };
+  const conditions = values => ({
+    loadBand: load == null ? null : load < REST_LOAD ? 'rest' : 'busy',
+    seconds, samples: values.length, expected, validFraction: expected ? values.length / expected : 0,
+    ...(everyMs ? { everyMs } : {}),
+  });
   return [
-    record({ ...base, metric: 'restCpuLoad', value: round(load), missing: 'tooFewSamples' }),
-    record({ ...base, metric: 'restCpuTempC', value: enough && temps.length >= MIN_REST_SAMPLES ? round(median(temps), 1) : null, missing: !enough || temps.length ? 'tooFewSamples' : sensor || 'noSensor' }),
-    record({ ...base, metric: 'restRamUsedBytes', value: enough && ram.length >= MIN_REST_SAMPLES ? median(ram) : null, missing: 'tooFewSamples' }),
+    record({ ...base, conditions: conditions(loads), metric: 'restCpuLoad', value: round(load), missing: 'tooFewSamples' }),
+    record({ ...base, conditions: conditions(temps), metric: 'restCpuTempC', value: enough && temps.length >= MIN_REST_SAMPLES ? round(median(temps), 1) : null, missing: !enough || temps.length ? 'tooFewSamples' : sensor || 'noSensor' }),
+    record({ ...base, conditions: conditions(ram), metric: 'restRamUsedBytes', value: enough && ram.length >= MIN_REST_SAMPLES ? median(ram) : null, missing: 'tooFewSamples' }),
   ];
 }
 
@@ -157,6 +161,13 @@ function comparable(a, b) {
   const cb = b.conditions || {};
   const kind = METRICS[a.metric].kind;
   if (kind === 'rest' && (ca.loadBand !== 'rest' || cb.loadBand !== 'rest')) return { ok: false, reason: 'notAtRest' };
+  // Allow scheduler jitter, but never compare different cadences, coverage,
+  // legacy vs measured durations, or a run prolonged by a sleeping machine.
+  if (kind === 'rest' && (ca.everyMs !== cb.everyMs || ca.expected !== cb.expected || ca.samples !== cb.samples ||
+      ca.validFraction !== cb.validFraction || Math.abs(ca.seconds - cb.seconds) > 0.5 ||
+      [ca, cb].some(c => c.everyMs && (!isNum(c.seconds) || Math.abs(c.seconds * 1000 - c.expected * c.everyMs) > 500)))) {
+    return { ok: false, reason: 'differentMethod' };
+  }
   if (kind === 'boot' && (!ca.bootType || ca.bootType === 'unknown' || ca.bootType !== cb.bootType)) return { ok: false, reason: 'differentBootType' };
   if (kind === 'disk' && (!ca.drive || ca.drive !== cb.drive)) return { ok: false, reason: 'differentDrive' };
   return { ok: true };
@@ -186,13 +197,31 @@ const startOf = (r) => parseTime(r.conditions?.startedAt || r.at);
 // on their own (rest measurements, starts of Windows), within the change's own window: after the
 // previous change (`prev`) and before the next one (`next`). The after is the first one taken after
 // the change (up to 3 comparable ones combined); the before, up to 3 comparable ones just before it.
-function aroundChange(metric, t, records, { prev = -Infinity, next = Infinity } = {}) {
-  const usable = records.filter((r) => r.metric === metric && r.value != null).sort((a, b) => startOf(a) - startOf(b));
-  const beforeAll = usable.filter((r) => startOf(r) > prev && startOf(r) < t);
-  const after = usable.filter((r) => startOf(r) > t && startOf(r) < next);
-  // measurements from before the previous change, which this change's before must not use
-  const earlier = usable.some((r) => startOf(r) <= prev);
+function metricIndex(records, metric) {
+  return records.filter(r => r.metric === metric && r.value != null)
+    .map(r => ({ at: startOf(r), r })).filter(x => x.at != null).sort((a, b) => a.at - b.at);
+}
+function boundary(index, time, inclusive) {
+  let lo = 0, hi = index.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (index[mid].at < time || (inclusive && index[mid].at === time)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function aroundChange(metric, t, records, { prev = -Infinity, next = Infinity, index = metricIndex(records, metric) } = {}) {
+  const left = boundary(index, prev, true);
+  const prior = index.slice(left, boundary(index, t, false));
+  const after = index.slice(boundary(index, t, true), boundary(index, next, false)).map(x => x.r);
+  // Apply the age limit to *every* baseline sample, before pairing and computing medians.
+  const rest = METRICS[metric].kind === 'rest';
+  const beforeAll = prior.filter(x => !rest || t - x.at <= REST_MAX_AGE_MS).map(x => x.r);
+  const earlier = left > 0;
   const lastBefore = beforeAll.at(-1) || null;
+  if (!beforeAll.length && prior.length) {
+    return { metric, state: 'notComparable', reason: 'beforeTooOld', before: prior.at(-1).r, after: after[0] || null };
+  }
   if (!after.length) {
     // the next change came before anything was measured: this change can't be measured on its own
     if (next !== Infinity) return { metric, state: 'notComparable', reason: 'anotherChange', before: lastBefore, after: null };
@@ -208,9 +237,6 @@ function aroundChange(metric, t, records, { prev = -Infinity, next = Infinity } 
     const reason = beforeAll.length ? comparable(lastBefore, first).reason : earlier ? 'anotherChange' : 'noBefore';
     return { metric, state: beforeAll.length || earlier ? 'notComparable' : 'missing', reason, before: lastBefore, after: first };
   }
-  if (METRICS[metric].kind === 'rest' && t - startOf(befores.at(-1)) > REST_MAX_AGE_MS) {
-    return { metric, state: 'notComparable', reason: 'beforeTooOld', before: befores.at(-1), after: first };
-  }
   return { metric, ...compare(combined(befores), combined(afters)) };
 }
 
@@ -221,7 +247,8 @@ function aroundChange(metric, t, records, { prev = -Infinity, next = Infinity } 
 // is the whole history: every change to Windows in it bounds its neighbours' windows.
 function actionComparisons(actions = [], records = [], { limit = 15 } = {}) {
   const valid = actions.filter((a) => a && parseTime(a.at) != null);
-  const changes = valid.filter((a) => EFFECTS[a.action]);
+  const changes = valid.filter((a) => Object.hasOwn(EFFECTS, a.action));
+  const indexes = new Map();
   const bounds = valid.filter((a) => BOUNDARIES.includes(a.action)).map((a) => parseTime(a.at));
   return changes.slice(0, limit).map((a) => {
     const eff = EFFECTS[a.action];
@@ -238,7 +265,8 @@ function actionComparisons(actions = [], records = [], { limit = 15 } = {}) {
       const t = parseTime(a.at);
       const prev = Math.max(-Infinity, ...bounds.filter((x) => x < t));
       const next = Math.min(Infinity, ...bounds.filter((x) => x > t));
-      return aroundChange(metric, t, records, { prev, next });
+      if (!indexes.has(metric)) indexes.set(metric, metricIndex(records, metric));
+      return aroundChange(metric, t, records, { prev, next, index: indexes.get(metric) });
     });
     return { ...base, results };
   });
@@ -247,8 +275,18 @@ function actionComparisons(actions = [], records = [], { limit = 15 } = {}) {
 // The newest measurement of each kind, for the "latest measurements" list.
 function latestByMetric(records = []) {
   const out = {};
+  let latestStart = -Infinity;
   for (const r of records) {
     if (!METRICS[r.metric]) continue;
+    if (METRICS[r.metric].kind === 'boot') {
+      const start = startOf(r);
+      if (start == null || start < latestStart) continue;
+      if (start > latestStart) {
+        delete out.bootToDesktopMs;
+        delete out.bootAfterLogonMs;
+        latestStart = start;
+      }
+    }
     const cur = out[r.metric];
     // a before and an after taken in the same instant: the after is the latest
     if (!cur || parseTime(r.at) > parseTime(cur.at) || (parseTime(r.at) === parseTime(cur.at) && r.phase === 'after')) out[r.metric] = r;

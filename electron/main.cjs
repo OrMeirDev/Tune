@@ -15,20 +15,14 @@ const { createOffers } = require('./ipc/offers.cjs');
 const { isTrustedSender, dispatch, pageOf } = require('./ipc/guard.cjs');
 const { normalizeOnboarding, applyOnboardingDecision } = require('./domain/onboarding.cjs');
 const { writeSettingsFile } = require('./infra/settings-file.cjs');
+const { historyFileStore } = require('./infra/history-file.cjs');
+const { renderInWorker } = require('./customer-report-worker.cjs');
 
 sys.setOperationStore(createOperationStore({ file: path.join(app.getPath('userData'), 'operations.json') }));
 
 // ---------- history of everything Tune changed ----------
 
-const historyFile = () => path.join(app.getPath('userData'), 'history.json');
-const readHistory = () => { try { const h = JSON.parse(fs.readFileSync(historyFile(), 'utf8')); return Array.isArray(h) ? h : []; } catch { return []; } };
-// Each entry gets an ID, so measurements taken around a change can point at it (measure-store.cjs).
-function addHistory(action, detail) {
-  const id = crypto.randomUUID();
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  fs.writeFileSync(historyFile(), JSON.stringify([{ id, action, detail, at: new Date().toISOString() }, ...readHistory()].slice(0, 500), null, 2));
-  return id;
-}
+const { read: readHistory, add: addHistory } = historyFileStore(path.join(app.getPath('userData'), 'history.json'));
 
 // ---------- measurements (before and after a change; kept on this PC only) ----------
 
@@ -78,27 +72,42 @@ const sendUpdate = (status) => {
 };
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
+let busyForUpdate = () => false, resetRestart = () => {};
+let updateReady = false;
+app.on('before-quit', () => {
+  // A normal exit during a change must not silently launch the installer.
+  if (busyForUpdate()) autoUpdater.autoInstallOnAppQuit = false;
+});
 autoUpdater.on('update-available', (info) => sendUpdate({ state: 'available', version: info.version }));
 autoUpdater.on('update-not-available', () => sendUpdate({ state: 'none' }));
 autoUpdater.on('download-progress', (p) => sendUpdate({ state: 'downloading', percent: Math.round(p.percent) }));
-autoUpdater.on('update-downloaded', (info) => sendUpdate({ state: 'ready', version: info.version }));
-autoUpdater.on('error', (e) => sendUpdate({ state: 'error', message: String(e?.message || e).slice(0, 200) }));
+autoUpdater.on('update-downloaded', (info) => {
+  updateReady = true;
+  sendUpdate({ state: 'ready', version: info.version });
+});
+autoUpdater.on('error', (e) => {
+  resetRestart();
+  sendUpdate({ state: 'error', message: String(e?.message || e).slice(0, 200) });
+});
 
 
 // ---------- system ----------
 
 // Long jobs report { key, phase, percent } so the row that started them can show it.
-const progressTo = (key) => (p) => mainWindow?.webContents.send('task:progress', { key, ...p });
+const progressTo = (key) => (p) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('task:progress', { key, ...p });
+};
 
 // The slow scans start the moment Tune launches, before the window has even loaded; the page's
 // first request for each one picks up the scan already under way (later requests scan anew).
 const warm = new Map();
 function prewarm() {
-  warm.set('hw', sys.scanHardware());
-  warm.set('wu', sys.driverUpdates());
-  warm.set('junk', sys.junkScan());
-  warm.set('startup', sys.startupList());
-  warm.set('recs', sys.recommendations());
+  for (const [key, read] of [['hw', sys.scanHardware], ['wu', sys.driverUpdates], ['junk', sys.junkScan],
+    ['startup', sys.startupList], ['recs', sys.recommendations]]) {
+    // Defer synchronous PowerShell startup until the window has begun to load.
+    // Register each promise immediately so IPC can never dispatch the same read twice.
+    warm.set(key, Promise.resolve().then(() => read()).catch(() => ({ ok: false, error: 'scan failed' })));
+  }
 }
 const warmOr = (key, fn) => { const p = warm.get(key); warm.delete(key); return p || fn(); };
 
@@ -107,12 +116,15 @@ const cacheFile = () => path.join(app.getPath('userData'), 'cache.json');
 let cache = null;
 const readCache = () => {
   if (!cache) { try { cache = JSON.parse(fs.readFileSync(cacheFile(), 'utf8')); } catch { cache = {}; } }
+  if (!cache || typeof cache !== 'object' || Array.isArray(cache) || (cache.schema != null && cache.schema !== 1)) cache = {};
   return cache;
 };
 function writeCache(key, value) {
   if (!CACHE_KEYS.includes(key)) return;
   const c = readCache();
+  c.schema = 1;
   c[key] = value;
+  if (key === 'hw') c.hwAt = Date.now();
   try {
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
     fs.writeFileSync(`${cacheFile()}.tmp`, JSON.stringify(c));
@@ -120,24 +132,22 @@ function writeCache(key, value) {
   } catch { /* the cache is only a convenience */ }
 }
 
-function exportHardware(hw, format) {
-  const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
-  const file = path.join(getSettings().saveDir, `Tune-hardware-${stamp}.${format === 'csv' ? 'csv' : 'txt'}`);
-  fs.writeFileSync(file, '﻿' + hardwareReport(hw, format), 'utf8'); // BOM: Excel and Notepad read it as UTF-8
-  shell.showItemInFolder(file);
-  return { ok: true, data: file };
-}
-
-function exportMeasurements() {
-  const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
-  const file = path.join(getSettings().saveDir, `Tune-measurements-${stamp}.csv`);
+function exportText(kind, ext, content) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = path.join(getSettings().saveDir, `Tune-${kind}-${stamp}-${crypto.randomUUID()}.${ext}`);
   try {
-    fs.writeFileSync(file, '\ufeff' + measurements().csv(), 'utf8'); // BOM: Excel reads it as UTF-8
+    fs.writeFileSync(file, '\ufeff' + content, { encoding: 'utf8', flag: 'wx' });
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
   }
-  shell.showItemInFolder(file);
+  try { shell.showItemInFolder(file); } catch { /* saved even when Explorer is unavailable */ }
   return { ok: true, data: file };
+}
+function exportHardware(hw, format) {
+  return exportText('hardware', format === 'csv' ? 'csv' : 'txt', hardwareReport(hw, format));
+}
+function exportMeasurements() {
+  return exportText('measurements', 'csv', measurements().csv());
 }
 
 // A native privacy disclosure and Save As selection precede reading the local report history.
@@ -158,7 +168,7 @@ const exportCustomerReport = createCustomerReportExporter({
     const h = readHistory();
     let recovered = [];
     try { recovered = sys.operationHistoryView(h) || []; } catch { recovered = []; }
-    return measurements().customerReport([...h, ...recovered], options);
+    return renderInWorker({ actions: [...h, ...recovered], records: measurements().list(), ...options });
   },
   writeFile: fs.writeFileSync,
   reveal: (file) => shell.showItemInFolder(file),
@@ -190,9 +200,18 @@ const channels = createChannels({
   sys, offers, shell, progressTo, warmOr, serviceDir, exportHardware, exportMeasurements, exportCustomerReport,
   appVersion: () => app.getVersion(),
   updater: {
-    check: () => (app.isPackaged ? autoUpdater.checkForUpdates().then(() => true).catch(() => false) : false),
+    watchBusy: (busy, reset) => { busyForUpdate = busy; resetRestart = reset; },
+    check: async () => {
+      if (!app.isPackaged) return false;
+      try { await autoUpdater.checkForUpdates(); return true; }
+      catch { return { ok: false, code: 'updateCheckFailed' }; }
+    },
     download: () => autoUpdater.downloadUpdate().catch(() => null),
-    install: () => autoUpdater.quitAndInstall(true, true),
+    install: () => {
+      if (!updateReady) return { ok: false, code: 'notReady' };
+      autoUpdater.quitAndInstall(true, true);
+      return { ok: true };
+    },
   },
   cache: { read: readCache, write: writeCache },
   history: { add: addHistory, read: readHistory, view: () => { const h = readHistory(); return [...h, ...sys.operationHistoryView(h)]; } },
@@ -287,8 +306,8 @@ if (serviceArg) {
   app.on('second-instance', focusMain);
   // licensing reads what is stored and renews in the background when due; it never delays the window
   app.whenReady().then(() => {
-    prewarm();
     createWindow();
+    prewarm();
     licensing().client.init();
     // after sleep or a locked session the licence is looked at again at once (timers may have missed it)
     for (const e of ['resume', 'unlock-screen']) powerMonitor.on(e, () => licensing().client.wake());

@@ -28,11 +28,32 @@ const withOffer = (found, fn) => (found.ok ? fn(found.data) : found);
 
 function createChannels(d) {
   const { sys, offers, licensing } = d;
+  // Main owns this barrier even during a renderer reload or a second click.
+  // Keep the updater from exiting in the middle of work, and vice versa.
+  let active = 0, restarting = false;
+  const guarded = new Set(['drv:install', 'drv:gpuInstaller', 'bios:download', 'dev:enable', 'junk:clean',
+    'startup:toggle', 'rec:apply', 'restore:create', 'service:install', 'service:uninstall',
+    'measure:take', 'measure:report', 'admin:start', 'admin:stop']);
+  const busy = () => ({ ok: false, code: 'busy', error: 'busy' });
+  const protect = (name, channel) => guarded.has(name) ? { ...channel, run: async (...args) => {
+    if (restarting) return busy();
+    active++;
+    try { return await channel.run(...args); }
+    finally { active--; }
+  } } : channel;
+  d.updater?.watchBusy?.(() => active > 0, () => { restarting = false; });
   const record = (action, detail, result) => d.history.add(action, result?.operationId ? { ...detail, operationId: result.operationId } : detail);
   // Folders shown on the cleanup page open in Explorer; only folders the last scan reported.
   let junkDirs = new Set();
   let measuring = false;
-  const remember = (kind) => async (r) => offers.remember(kind, await r);
+  // Allocate before dispatching a read, not when its promise happens to finish.
+  const remember = async (kind, read) => {
+    const generation = offers.begin(kind);
+    let result;
+    try { result = await read(); }
+    catch (e) { result = { ok: false, error: String(e?.message || 'scan failed') }; }
+    return offers.remember(kind, result, generation);
+  };
 
   // Every action that uses a feature asks the entitlement check first (licensing/entitlements.cjs);
   // a refusal runs nothing. The check is made before the action starts, never during it. The shipped
@@ -65,17 +86,25 @@ function createChannels(d) {
   const table = {
     'update:check': { args: [], run: () => d.updater.check() },
     'update:download': { args: [], run: () => d.updater.download() },
-    'update:install': { args: [], run: () => d.updater.install() },
+    'update:install': { args: [], run: async () => {
+      if (active || restarting) return busy();
+      restarting = true;
+      try {
+        const result = await d.updater.install();
+        if (result?.ok === false) restarting = false;
+        return result;
+      } catch { restarting = false; return { ok: false, error: 'update failed' }; }
+    } },
     'app:version': { args: [], run: () => d.appVersion() },
 
     'cache:get': { args: [], run: () => d.cache.read() },
     'cache:set': { args: [oneOf(CACHE_KEYS), json(5_000_000)], run: (key, value) => d.cache.write(key, value) },
 
-    'hw:scan': { args: [], run: () => remember('hw')(d.warmOr('hw', sys.scanHardware)) },
-    'drv:updates': { args: [], run: () => remember('wu')(d.warmOr('wu', sys.driverUpdates)) },
+    'hw:scan': { args: [], run: () => remember('hw', () => d.warmOr('hw', sys.scanHardware)) },
+    'drv:updates': { args: [], run: () => remember('wu', () => d.warmOr('wu', sys.driverUpdates)) },
     // the GPUs and the board come from the main process' own hardware scan
-    'drv:gpu': { args: [], run: () => withOffer(offers.gpus(), ({ gpus, amdSoftware }) => remember('gpu')(sys.gpuVendorCheck(gpus, amdSoftware))) },
-    'bios:check': { args: [], run: () => withOffer(offers.board(), (board) => remember('bios')(sys.biosCheck(board))) },
+    'drv:gpu': { args: [], run: () => withOffer(offers.gpus(), ({ gpus, amdSoftware }) => remember('gpu', () => sys.gpuVendorCheck(gpus, amdSoftware))) },
+    'bios:check': { args: [], run: () => withOffer(offers.board(), (board) => remember('bios', () => sys.biosCheck(board))) },
 
     'drv:install': {
       args: [arrayOf(match(GUID, 36), 100), PROGRESS_KEY],
@@ -91,7 +120,17 @@ function createChannels(d) {
       args: [str(300)],
       run: (gpu) => withOffer(offers.gpuDriver(gpu), async (g) => {
         const r = await sys.downloadGpuInstaller(g.url, d.settings.get().saveDir, d.progressTo(gpu));
-        if (r.ok) { d.shell.openPath(r.data); d.history.add('gpu', { file: path.basename(r.data) }); }
+        if (r.ok) {
+          let err;
+          try { err = await d.shell.openPath(r.data); } catch { err = 'launch failed'; }
+          const opened = err === '';
+          d.history.add('gpu', { file: path.basename(r.data), opened });
+          if (!opened) {
+            // Expose the saved file for explicit retry without downloading it again.
+            try { d.shell.showItemInFolder(r.data); } catch { /* path remains available */ }
+            return { ok: false, code: 'gpuOpenFailed', error: 'gpu open failed', data: r.data };
+          }
+        }
         return r;
       }),
     },
@@ -116,7 +155,7 @@ function createChannels(d) {
     'junk:scan': {
       args: [],
       run: async () => {
-        const r = await remember('junk')(d.warmOr('junk', sys.junkScan));
+        const r = await remember('junk', () => d.warmOr('junk', sys.junkScan));
         if (r.ok) junkDirs = new Set([].concat(r.data || []).flatMap((c) => [].concat(c.dirs || [])));
         return r;
       },
@@ -127,17 +166,25 @@ function createChannels(d) {
       run: (keys) => withOffer(offers.junkCategories(keys), async (cats) => {
         // Free space on the system drive right before and after, so the result shows what the drive
         // actually gained, next to the size of the files deleted (plan PF02).
+        const progress = d.progressTo('clean');
+        const keys = cats.map(c => c.key);
+        progress({ phase: 'clean-prepare', processed: 0, total: keys.length });
         const before = await sys.diskFree();
-        const r = await sys.junkClean(cats.map((c) => c.key));
+        const r = await sys.junkClean(keys, progress);
         if (r.ok) {
+          const { freed, skipped = 0, busy = [], adminError, completed = keys } = r.data;
+          progress({ phase: 'clean-measure', processed: completed.length, total: keys.length });
           const after = await sys.diskFree();
-          const id = record('clean', { cats: cats.map((c) => c.key), freed: r.data.freed }, r);
-          return { ...r, data: { ...r.data, onDisk: d.measurements.addDiskPair(before, after, id) } };
+          const id = record('clean', { cats: keys, completed, freed, skipped, busy,
+            ...(adminError ? { adminError: 'admin step failed' } : {}),
+            ...(r.data.adminUnknown ? { operationState: 'unknown' } : {}) }, r);
+          const pair = d.measurements.addDiskPair(before, after, id);
+          return { ...r, data: { ...r.data, onDisk: adminError || skipped || busy.length ? null : pair } };
         }
         return r;
       }),
     },
-    'startup:list': { args: [], run: () => remember('startup')(d.warmOr('startup', sys.startupList)) },
+    'startup:list': { args: [], run: () => remember('startup', () => d.warmOr('startup', sys.startupList)) },
     'startup:toggle': {
       args: [str(100), str(1024), bool()],
       run: (source, key, enable) => withOffer(offers.startupEntry(source, key), async (e) => {
@@ -177,7 +224,7 @@ function createChannels(d) {
 
     'perf:get': { args: [], run: () => sys.performance() },
     'perf:sensors': { args: [], run: () => sys.sensors() },
-    'rec:list': { args: [], run: () => remember('recs')(d.warmOr('recs', sys.recommendations)) },
+    'rec:list': { args: [], run: () => remember('recs', () => d.warmOr('recs', sys.recommendations)) },
     'rec:apply': {
       args: [oneOf(APPLYABLE)],
       run: (key) => withOffer(offers.recommendation(key), async (rec) => {
@@ -190,16 +237,19 @@ function createChannels(d) {
       args: [],
       run: async () => {
         const r = await sys.createRestorePoint('Tune - manual restore point');
-        if (r.ok && r.data === 'created') record('restore', {}, r);
+        if (r.ok && ['created', 'recent', 'unavailable'].includes(r.data)) record('restore', { restore: r.data }, r);
         return r;
       },
     },
     'restore:open': { args: [], run: () => sys.openSystemRestore() },
     'history:get': { args: [], run: async () => {
       const history = d.history.read();
+      // Recover only via the read-only status path. The next poll will pick
+      // up any confirmed answers. Do not delay local activity on pipe timeouts.
+      Promise.resolve().then(() => sys.operationHistory?.(history)).catch(() => {});
       let recovered = [];
-      try { recovered = await sys.operationHistory?.(history) || []; } catch {}
-      return [...history, ...recovered].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+      try { recovered = sys.operationHistoryView?.(history) || []; } catch { recovered = [null]; }
+      return [...history, ...recovered].sort((a, b) => Date.parse(b?.at) - Date.parse(a?.at));
     } },
     // Recovery review is never entitlement-gated (like history): it only
     // re-asks for a recorded status through the existing query.
@@ -272,13 +322,16 @@ function createChannels(d) {
     'license:ownerStart': { args: [match(EMAIL, 254)], run: (email) => licensing.startOwner(email) },
     'license:ownerConfirm': { args: [match(OWNER_CODE, 6)], run: (code) => licensing.confirmOwner(code) },
     'license:activate': { args: [match(SERIAL, 64)], run: (serial) => licensing.activate(serial) },
-    'license:recover': { args: [optional(match(LICENSE_ID, 40))], run: (licenseId) => licensing.recover(licenseId) },
+    'license:recover': {
+      args: [optional(match(LICENSE_ID, 40)), optional((page) => Number.isSafeInteger(page) && page >= 0)],
+      run: (licenseId, page) => licensing.recover(licenseId, page),
+    },
     'license:retry': { args: [], run: () => licensing.retry() },
     'license:refresh': { args: [], run: () => licensing.refresh() },
     'license:reset': { args: [], run: () => licensing.reset() },
   };
 
-  return Object.fromEntries(Object.entries(table).map(([name, channel]) => [name, gate(name, channel)]));
+  return Object.fromEntries(Object.entries(table).map(([name, channel]) => [name, gate(name, protect(name, channel))]));
 }
 
 module.exports = { createChannels, CACHE_KEYS };

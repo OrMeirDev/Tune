@@ -9,25 +9,18 @@ import { DetailsDisclosure } from '../../components/DetailsDisclosure.jsx';
 import { ScanIncomplete } from '../../components/ScanIncomplete.jsx';
 import { AllGood } from '../../components/ScanSuccess.jsx';
 import { ProgressPill } from '../../components/TaskProgress.jsx';
+import { driverDevices } from '../../domain/driver-device.mjs';
 import { scanVerdict } from '../../domain/scan-verdict.mjs';
 import { useT } from '../../i18n.js';
 import { fmtGB, ltr, titleVersion } from '../../presentation/format.jsx';
 import { classIcon } from '../hardware/devicePresentation.js';
 
-export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan, onInstall, onGpu, onBiosDownload, onGuide, onEnable, busy, prog, guard = () => true }) {
+export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan, onInstall, onGpu, onBiosDownload, onGuide, onEnable, busy, prog, autoDetectReady = false, guard = () => true }) {
   const t = useT();
   const loading = !!scan.running;
-  const devByHwid = useMemo(() => {
-    const m = new Map();
-    for (const d of hw?.devices || []) if (d.hwid) m.set(d.hwid.toUpperCase(), d);
-    return m;
-  }, [hw]);
-  const findDevice = (u) => {
-    const h = (u.hwid || '').toUpperCase();
-    return devByHwid.get(h) || (hw?.devices || []).find((d) => d.hwid && (d.hwid.toUpperCase().startsWith(h) || h.startsWith(d.hwid.toUpperCase())));
-  };
+  const { findDevice, upToDate } = useMemo(() => driverDevices(hw?.devices, wu), [hw, wu]);
   const gpuNewer = (gpu || []).filter((g) => g.newer && g.url && g.installerKind !== 'autodetect');
-  const autoDetect = (gpu || []).filter(g => g.installerKind === 'autodetect' && g.url);
+  const autoDetect = (gpu || []).filter(g => g.vendor === 'AMD' && g.status === 'ok' && g.installerKind === 'autodetect' && g.url);
   const biosNewer = bios?.supported && bios.newer && bios.latest?.url ? bios : null;
   const problems = hw?.problems || [];
   const total = (wu?.length || 0) + gpuNewer.length + (biosNewer ? 1 : 0);
@@ -40,8 +33,8 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
         <div>
           <h1>{t('up.title')}</h1>
           {hw ? <DetailsDisclosure label={t('ui.computerDetails')}>
-            <p>{hw.board} · {hw.cpu.replace(/\(R\)|\(TM\)/g, '')} · {hw.gpus.map((g) => g.name).join(', ')}</p>
-          </DetailsDisclosure> : <p className="subtitle">{t('up.scanningPc')}</p>}
+            <p>{hw.board} · {String(hw.cpu || '').replace(/\(R\)|\(TM\)/g, '')} · {(hw.gpus || []).map((g) => g.name).join(', ')}</p>
+          </DetailsDisclosure> : <p className="subtitle">{t(!loading && sources?.hw === 'error' ? 'rec.unchecked' : 'up.scanningPc')}</p>}
           <div className="scan-line">
             {loading ? (<>
               <span className="progress"><div style={{ width: `${Math.round((scan.step / scan.total) * 100)}%` }} /></span>
@@ -54,10 +47,10 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
         </button>
       </header>
       <div className="stats tiled">
-        <div className="stat"><i className="stat-tile"><HardDrive size={20} /></i><span>{t('up.stScanned')}</span><b>{hw ? hw.devices.length : '…'}</b></div>
+        <div className="stat"><i className="stat-tile"><HardDrive size={20} /></i><span>{t('up.stScanned')}</span><b>{hw ? hw.devices?.length : loading ? '…' : '—'}</b></div>
         <div className="stat"><i className="stat-tile"><Download size={20} /></i><span>{t('up.stAvailable')}</span><b style={{ color: 'var(--accent)' }}>{loading ? '…' : total}</b></div>
-        <div className="stat"><i className="stat-tile"><CircleCheck size={20} /></i><span>{t('up.stUpToDate')}</span><b>{loading ? '…' : hw && sources?.wu === 'ok' ? hw.devices.length - (wu?.length || 0) : '—'}</b></div>
-        <div className="stat"><i className="stat-tile"><CircleAlert size={20} /></i><span>{t('up.stAttention')}</span><b style={{ color: problems.length ? '#b45309' : undefined }}>{hw ? problems.length : '…'}</b></div>
+        <div className="stat"><i className="stat-tile"><CircleCheck size={20} /></i><span>{t('up.stUpToDate')}</span><b>{loading ? '…' : sources?.hw === 'ok' && sources?.wu === 'ok' ? (upToDate ?? '-') : '—'}</b></div>
+        <div className="stat"><i className="stat-tile"><CircleAlert size={20} /></i><span>{t('up.stAttention')}</span><b style={{ color: problems.length ? '#b45309' : undefined }}>{hw ? problems.length : loading ? '…' : '—'}</b></div>
       </div>
       <section className="panel">
         <div className="panel-title">{t('up.available')} {loading && <Loader2 size={15} className="spin" />}</div>
@@ -116,7 +109,7 @@ export function UpdatesPage({ hw, wu, gpu, bios, sources, scan, soundKey, onScan
         {autoDetect.map(g => <div key={g.gpu} className="drow">
           <span className="dicon"><Monitor size={17} /></span>
           <div style={{ minWidth: 0 }}><div className="dname"><bdi>{g.gpu}</bdi></div><div className="dmeta" style={{ whiteSpace: 'normal' }}>{t('up.amdAutoDetect')}</div></div>
-          <div className="acts"><button className="btn-ghost" onClick={() => onGpu(g)} disabled={!!busy || guard(['gpu', 'hw'])}><Download size={14} /> {t('up.amdOpen')}</button></div>
+          <div className="acts"><button className="btn-ghost" onClick={() => onGpu(g)} disabled={!!busy || !autoDetectReady || guard(['hw'])}><Download size={14} /> {t('up.amdOpen')}</button></div>
         </div>)}
         {(gpu || []).filter(g => g.status === 'error').map(g => (
           <div key={g.gpu} className="drow gpu-check-error">

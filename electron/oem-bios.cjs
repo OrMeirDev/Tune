@@ -12,12 +12,14 @@ const { compareFirmware: cmpVer, dellId, supportsDell, lenovoInstallerMatches } 
 
 const UA = { 'User-Agent': 'Mozilla/5.0' };
 // Catalog requests are bounded: a time limit, and a size ceiling for the downloaded catalogs.
+const { mapCatalog } = require('./infra/catalog-batch.cjs');
 const CATALOG_TIMEOUT_MS = 30000;
 const CATALOG_MAX_BYTES = 200 * 1024 * 1024;
 
 
-async function getText(url) {
-  const r = await vendorFetch(url, { headers: UA, signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) });
+async function getText(url, deadline) {
+  deadline.throwIfAborted();
+  const r = await vendorFetch(url, { headers: UA, signal: deadline });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return (await boundedBody(r, 16 * 1024 * 1024)).toString('utf8').replace(/^\ufeff/, '');
 }
@@ -51,23 +53,23 @@ async function lenovo(model, biosString) {
   if (!/^[A-Z0-9]{4}$/.test(mtm)) return null;
   const installed = (String(biosString).match(/\(\s*([\d.]+)\s*\)/) || [])[1] || biosString;
   const win = Number(os.release().split('.')[2]) >= 22000 ? 'Win11' : 'Win10';
-  const catalog = await getText(`https://download.lenovo.com/catalog/${mtm}_${win}.xml`);
+  const deadline = AbortSignal.timeout(CATALOG_TIMEOUT_MS);
+  const catalog = await getText(`https://download.lenovo.com/catalog/${mtm}_${win}.xml`, deadline);
   const packages = [...catalog.matchAll(/<package>([\s\S]*?)<\/package>/g)].map(m => m[1]).filter(p => /<category>BIOS/i.test(p));
   if (!packages.length) return null;
-  const candidates = [];
-  for (const pkg of packages.slice(0, 12)) {
-  const descUrl = tag(pkg, 'location');
-  const desc = await getText(descUrl);
-  const version = (desc.match(/<Package [^>]*version="([^"]+)"/) || [])[1];
-  const installer = (desc.match(/<Installer>[\s\S]*?<\/Installer>/) || [])[0] || '';
-  const file = tag(installer, 'Name');
-  if (!version || !lenovoInstallerMatches(biosString, file)) continue;
-  candidates.push({
-    installed, newer: cmpVer(version, installed) > 0, site: 'lenovo.com', page: `https://pcsupport.lenovo.com/search?query=${encodeURIComponent(mtm)}`,
-    latest: { version, date: tag(desc, 'ReleaseDate'), size: `${(Number(tag(installer, 'Size')) / 1e6).toFixed(1)} MB`, url: new URL(file, descUrl).href, sha256: tag(installer, 'CRC'), notes: tag(desc, 'Desc') },
+  const urls = [...new Set(packages.map(pkg => tag(pkg, 'location')))].slice(0, 12);
+  const candidates = await mapCatalog(urls, async descUrl => {
+    const desc = await getText(descUrl, deadline);
+    const version = (desc.match(/<Package [^>]*version="([^"]+)"/) || [])[1];
+    const installer = (desc.match(/<Installer>[\s\S]*?<\/Installer>/) || [])[0] || '';
+    const file = tag(installer, 'Name');
+    if (!version || !lenovoInstallerMatches(biosString, file)) return null;
+    return {
+      installed, newer: cmpVer(version, installed) > 0, site: 'lenovo.com', page: `https://pcsupport.lenovo.com/search?query=${encodeURIComponent(mtm)}`,
+      latest: { version, date: tag(desc, 'ReleaseDate'), size: `${(Number(tag(installer, 'Size')) / 1e6).toFixed(1)} MB`, url: new URL(file, descUrl).href, sha256: tag(installer, 'CRC'), notes: tag(desc, 'Desc') },
+    };
   });
-  }
-  return candidates.sort((a, b) => cmpVer(b.latest.version, a.latest.version) || 0)[0] || null;
+  return candidates.filter(Boolean).sort((a, b) => cmpVer(b.latest.version, a.latest.version) || 0)[0] || null;
 }
 
 // Dell: an index of every system (by the SKU Windows reports, e.g. 07E8) pointing at its own catalog.
