@@ -36,12 +36,17 @@ test('dedicated workflow has only exact branch push, read-only permissions and n
   }
 });
 
-test('real DPAPI probe uses the installed app profile for both protected bytes and Chromium local state',()=>{
+test('DPAPI probe uses same installed profile, graceful quit, and independent preinstall readback',()=>{
   const probe=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/profile-dpapi-probe.cjs'),'utf8');
+  const helper=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/dpapi-profile.cjs'),'utf8');
+  const acceptance=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/acceptance.cjs'),'utf8');
   assert.match(probe,/requireAcceptanceRunner\(\);/);
-  assert.match(probe,/profile=path\.join\(process\.env\.APPDATA,'Tune'\)/);
-  assert.match(probe,/file=path\.join\(profile,'license\.bin'\)/);
-  assert.match(probe,/app\.setName\('Tune'\)/);
-  assert.match(probe,/app\.setPath\('userData',profile\)/);
-  assert.ok(probe.indexOf("app.setPath('userData',profile)")<probe.indexOf('app.whenReady()'));
+  assert.match(probe,/profile:path\.join\(process\.env\.APPDATA,'Tune'\)/);
+  assert.match(helper,/file=path\.join\(profile,'license\.bin'\)/);
+  assert.match(helper,/app\.setName\('Tune'\)/);
+  assert.match(helper,/app\.setPath\('userData',profile\)/);
+  assert.ok(helper.indexOf("app.setPath('userData',profile)")<helper.indexOf('await app.whenReady()'));
+  assert.match(helper,/app\.quit\(\);/);
+  assert.doesNotMatch(helper,/app\.exit\(0\)/);
+  assert.match(acceptance,/dpapi\('write',marker\);\s+assert\.ok\(fs\.existsSync\(path\.join\(profile,'Local State'\)\),[^\n]+\);\s+dpapi\('read',marker\);/);
 });

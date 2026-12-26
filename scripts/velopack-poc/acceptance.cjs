@@ -67,7 +67,12 @@ async function checkState(app,state,version=null){
 }
 function dpapi(mode,marker){
   const electron=path.join(ROOT,'node_modules','electron','dist','electron.exe');
-  const output=runExe(electron,[path.join(__dirname,'profile-dpapi-probe.cjs'),mode,marker],90000);
+  let output;
+  try{output=runExe(electron,[path.join(__dirname,'profile-dpapi-probe.cjs'),mode,marker],90000);}
+  catch(e){
+    const stage=String(e.stderr||'').match(/FAIL synthetic DPAPI stage: (guard|profile|ready|availability|write|read|plaintext|quit)\b/)?.[1]||'process';
+    throw Error('DPAPI synthetic '+mode+' failed at '+stage+' (exit '+(Number.isInteger(e.status)?e.status:'unknown')+')');
+  }
   assert.match(output,/PASS synthetic profile marker encrypted and readable by same Windows user/);
 }
 function flipByte(file){
@@ -135,6 +140,8 @@ async function main(){
     fs.mkdirSync(profile,{recursive:true});
     fs.writeFileSync(historyFile,JSON.stringify([{id:historyId,action:'service',detail:{installed:true,at:'synthetic-velopack-poc'},at:new Date().toISOString()}]));
     dpapi('write',marker);
+    assert.ok(fs.existsSync(path.join(profile,'Local State')),'Chromium profile key persisted before install');
+    dpapi('read',marker);
     // Use the locally signed baseline as the initial feed, never the real GitHub releases.
     runExe(process.execPath,[path.join(__dirname,'fixture.cjs'),'sign',fixtureDir,oldFeed,OLD]);
     const setupResult=Native(setupPath,['--silent','--installto',instRoot]);
