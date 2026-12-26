@@ -49,6 +49,25 @@ function observeLegacyHistory(before,read,version,phase,started,now=Date.now){
   assertLegacyHistory(before,after,version,phase,started,observed);
   return after;
 }
+// Hosted RUNNER_TEMP can be on D: while the synthetic AppData profile is on C:.
+// Preserve the entire verified fixture on its original volume in a unique sibling;
+// do not delete or move an unvalidated path, and never replace an existing archive.
+function archiveVerifiedProfile(profile,appData,version){
+  assert.ok(['1.3.1','1.4.2'].includes(version));
+  assert.equal(path.resolve(profile),path.resolve(appData,'Tune'),'exact synthetic Tune profile required');
+  const parent=fs.realpathSync(appData),stat=fs.lstatSync(profile);
+  assert.ok(stat.isDirectory()&&!stat.isSymbolicLink(),'regular synthetic profile directory required');
+  assert.equal(fs.realpathSync(profile),path.join(parent,'Tune'));
+  const expected=profileHashes(profile);
+  const archive=fs.mkdtempSync(path.join(parent,'Tune-ci-verified-'+version+'-'));
+  assert.equal(path.dirname(fs.realpathSync(archive)),parent);
+  const target=path.join(archive,'profile');
+  assert.ok(!fs.existsSync(target),'new same-volume archive only');
+  fs.renameSync(profile,target);
+  assert.ok(!fs.existsSync(profile),'next fixture starts with no previous active profile');
+  assert.deepEqual(profileHashes(target),expected,'all verified profile bytes retained on same volume');
+  return target;
+}
 async function cutover(fixture,old,targetSetup){
   const nsis=path.join(process.env.LOCALAPPDATA,'Programs','Tune'),oldExe=path.join(nsis,'Tune.exe'),oldUninstall=path.join(nsis,'Uninstall Tune.exe');
   const profile=path.join(process.env.APPDATA,'Tune'),instRoot=path.join(fixture,'cutover-'+old.version),inst={root:instRoot,exe:path.join(instRoot,'current','Tune.exe'),stub:path.join(instRoot,'Tune.exe'),update:path.join(instRoot,'Update.exe')};
@@ -137,7 +156,7 @@ async function cutover(fixture,old,targetSetup){
     dpapi('read',marker);
     assert.deepEqual(readHistory(profile).slice(-preservedHistory.length),preservedHistory,'new service actions did not erase legacy history');
     assert.deepEqual(profileHashes(backup),expected,'backup remained unchanged through migration');
-    fs.renameSync(profile,path.join(fixture,'verified-cutover-profile-'+old.version));
+    archiveVerifiedProfile(profile,process.env.APPDATA,old.version);
     console.log('PASS published '+old.version+' manual NSIS uninstall → verified backup → Velopack explicit service and retained profile');
   }finally{if(app){try{app.close();}catch{}stopInstalled(inst.exe)}}
 }
@@ -149,4 +168,4 @@ async function main(){
   for(const old of OLD)await cutover(fixture,old,path.join(feed,names[0]));
 }
 if(require.main===module)main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-module.exports={OLD,profileHashes,assertLegacyHistory,assertNonHistoryBytes,observeLegacyHistory};
+module.exports={archiveVerifiedProfile,OLD,profileHashes,assertLegacyHistory,assertNonHistoryBytes,observeLegacyHistory};

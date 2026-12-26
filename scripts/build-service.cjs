@@ -85,13 +85,23 @@ function manifestOf(dir, v) {
   return { version: v, id, files };
 }
 
-async function download(url, sha256) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  const hash = crypto.createHash('sha256').update(buf).digest('hex').toUpperCase();
-  if (hash !== sha256) throw new Error(`${url}: unexpected file (sha256 ${hash})`);
-  return buf;
+async function download(url, sha256, {fetchImpl=fetch, sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}) {
+  // Allow two bounded retries only for transient HTTP responses from the exact same
+  // pinned source. Every successful response still has to match the original digest;
+  // no retry on a permanent HTTP failure, an unexpected checksum, or a network exception.
+  for(let attempt=0;attempt<3;attempt++){
+    const res=await fetchImpl(url,{signal:AbortSignal.timeout(30000)});
+    if(!res.ok){
+      const retryable=res.status===429||(res.status>=500&&res.status<=599);
+      if(res.body)await res.body.cancel();
+      if(retryable&&attempt<2){await sleep(attempt===0?500:1500);continue;}
+      throw new Error(`${url}: HTTP ${res.status} (attempt ${attempt+1})`);
+    }
+    const buf=Buffer.from(await res.arrayBuffer());
+    const hash=crypto.createHash('sha256').update(buf).digest('hex').toUpperCase();
+    if(hash!==sha256)throw new Error(`${url}: unexpected file (sha256 ${hash})`);
+    return buf;
+  }
 }
 
 async function fetchLibreHardwareMonitor() {
@@ -148,4 +158,4 @@ function compile(exe, defines = []) {
   console.log(`service ${version} built (${manifest.id}${signer ? `, signed by ${signer}` : ', unsigned'}):`, Object.keys(manifest.files).join(', '));
 })().catch((e) => { console.error(e.message || e); process.exit(1); });
 
-module.exports = { buildInfo, manifestOf, expandArchive };
+module.exports = { buildInfo, manifestOf, expandArchive, download };

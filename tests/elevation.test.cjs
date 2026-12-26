@@ -161,3 +161,15 @@ test('a signed build: the service is signed before it is hashed, never re-signed
   assert.ok(signed.indexOf('Get-AuthenticodeSignature -LiteralPath (Join-Path $dst') < signed.indexOf('sc.exe config TuneService binPath= $bin'), 'checked before the switch');
   assert.doesNotMatch(service.installScript(longSrc, sample), /Join-Path \$dst 'TuneService\.exe'\)\s*\nif \(\$sig/, 'an unsigned build has no signer to require');
 });
+
+
+test('pinned build download retries only bounded HTTP transient statuses; every accepted byte remains hash-verified',async()=>{
+  const {download}=require('../scripts/build-service.cjs');
+  const url='https://example.invalid/pinned-fixture',bytes=Buffer.from('pinned synthetic license'),sha=crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase();
+  let calls=0,sleeps=[];const responses=[503,429,200];
+  const result=await download(url,sha,{fetchImpl:async(actual,options)=>{assert.equal(actual,url);assert.ok(options.signal);const status=responses[calls++];return new Response(status===200?bytes:'retry',{status});},sleep:async n=>sleeps.push(n)});
+  assert.deepEqual(result,bytes);assert.equal(calls,3);assert.deepEqual(sleeps,[500,1500]);
+  calls=0;await assert.rejects(download(url,sha,{fetchImpl:async()=>{calls++;return new Response('busy',{status:503});},sleep:async()=>{}}),/HTTP 503 \(attempt 3\)/);assert.equal(calls,3);
+  calls=0;await assert.rejects(download(url,sha,{fetchImpl:async()=>{calls++;return new Response('missing',{status:404});},sleep:async()=>{throw Error('must not retry permanent');}}),/HTTP 404/);assert.equal(calls,1);
+  calls=0;await assert.rejects(download(url,sha,{fetchImpl:async()=>{calls++;return new Response('tampered',{status:200});},sleep:async()=>{throw Error('must not retry mismatch');}}),/unexpected file/);assert.equal(calls,1);
+});

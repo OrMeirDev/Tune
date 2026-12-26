@@ -163,3 +163,22 @@ test('legacy profile onboarding must wait for explicit prompt and persisted all-
   assert.ok(prompt>0&&prompt<persisted&&persisted<consent&&consent<service);
   assert.match(source,/assert.equal\(settings.onboarding.status,null/);
 });
+
+
+test('completed cutover archives exact profile on same volume without deleting or overwriting it',t=>{
+  const os=require('node:os'),{archiveVerifiedProfile,profileHashes}=require('../scripts/velopack-poc/nsis-cutover.cjs');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'tune-archive-fixture-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const appData=path.join(root,'appdata'),other=path.join(root,'other'),profile=path.join(appData,'Tune');
+  fs.mkdirSync(profile,{recursive:true});fs.mkdirSync(other);
+  for(const name of ['settings.json','history.json','license.bin','Local State'])fs.writeFileSync(path.join(profile,name),name+'-synthetic');
+  fs.writeFileSync(path.join(profile,'extra-fixture'),'preserve entire directory');
+  const expected=profileHashes(profile);
+  assert.throws(()=>archiveVerifiedProfile(profile,other,'1.3.1'),/exact synthetic Tune profile/);
+  assert.throws(()=>archiveVerifiedProfile(profile,appData,'unknown'));
+  const archive=archiveVerifiedProfile(profile,appData,'1.3.1');
+  assert.equal(path.dirname(path.dirname(archive)),fs.realpathSync(appData));
+  assert.ok(!fs.existsSync(profile));assert.deepEqual(profileHashes(archive),expected);
+  assert.equal(fs.readFileSync(path.join(archive,'extra-fixture'),'utf8'),'preserve entire directory');
+  fs.mkdirSync(profile);for(const name of Object.keys(expected))fs.writeFileSync(path.join(profile,name),name+'-second');
+  const another=archiveVerifiedProfile(profile,appData,'1.4.2');assert.notEqual(archive,another);assert.deepEqual(profileHashes(archive),expected);
+});
