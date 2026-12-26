@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, shell, screen, dialog, safeStorage, net, po
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { autoUpdater } = require('electron-updater');
+const { createInstalledUpdater } = require('./updates/installed.cjs');
 const sys = require('./system.cjs');
 const { pathToFileURL } = require('url');
 const { hardwareReport } = require('./report.cjs');
@@ -18,6 +18,15 @@ const { writeSettingsFile } = require('./infra/settings-file.cjs');
 const { historyFileStore } = require('./infra/history-file.cjs');
 const { renderInWorker } = require('./customer-report-worker.cjs');
 
+// Keep the existing profile/DPAPI identity across the installer migration. No copying or
+// deleting user files; only the packaged app uses the established Tune profile.
+if (app.isPackaged && process.platform === 'win32') {
+  app.setName('Tune');
+  const profile = path.join(app.getPath('appData'), 'Tune');
+  fs.mkdirSync(profile, { recursive: true });
+  app.setPath('userData', profile);
+  app.setAppUserModelId('com.tune.optimizer');
+}
 sys.setOperationStore(createOperationStore({ file: path.join(app.getPath('userData'), 'operations.json') }));
 
 // ---------- history of everything Tune changed ----------
@@ -64,31 +73,15 @@ function saveSettings(s) {
   writeSettingsFile(settingsFile(), { ...readSettings(), ...s });
 }
 
-// ---------- app updates (same flow as Grab and Morph: GitHub releases, silent install + relaunch) ----------
+// ---------- app updates (local Velopack experiment, explicit download and restart) ----------
 
 let mainWindow = null;
 const sendUpdate = (status) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:status', status);
 };
-autoUpdater.autoDownload = false;
-autoUpdater.autoInstallOnAppQuit = true;
-let busyForUpdate = () => false, resetRestart = () => {};
-let updateReady = false;
-app.on('before-quit', () => {
-  // A normal exit during a change must not silently launch the installer.
-  if (busyForUpdate()) autoUpdater.autoInstallOnAppQuit = false;
-});
-autoUpdater.on('update-available', (info) => sendUpdate({ state: 'available', version: info.version }));
-autoUpdater.on('update-not-available', () => sendUpdate({ state: 'none' }));
-autoUpdater.on('download-progress', (p) => sendUpdate({ state: 'downloading', percent: Math.round(p.percent) }));
-autoUpdater.on('update-downloaded', (info) => {
-  updateReady = true;
-  sendUpdate({ state: 'ready', version: info.version });
-});
-autoUpdater.on('error', (e) => {
-  resetRestart();
-  sendUpdate({ state: 'error', message: String(e?.message || e).slice(0, 200) });
-});
+let busyForUpdate = () => false;
+const updater = createInstalledUpdater({ app, send: sendUpdate, canApply: () => !busyForUpdate() });
+updater.watchBusy = busy => { busyForUpdate = busy; };
 
 
 // ---------- system ----------
@@ -199,20 +192,7 @@ const offers = createOffers();
 const channels = createChannels({
   sys, offers, shell, progressTo, warmOr, serviceDir, exportHardware, exportMeasurements, exportCustomerReport,
   appVersion: () => app.getVersion(),
-  updater: {
-    watchBusy: (busy, reset) => { busyForUpdate = busy; resetRestart = reset; },
-    check: async () => {
-      if (!app.isPackaged) return false;
-      try { await autoUpdater.checkForUpdates(); return true; }
-      catch { return { ok: false, code: 'updateCheckFailed' }; }
-    },
-    download: () => autoUpdater.downloadUpdate().catch(() => null),
-    install: () => {
-      if (!updateReady) return { ok: false, code: 'notReady' };
-      autoUpdater.quitAndInstall(true, true);
-      return { ok: true };
-    },
-  },
+  updater,
   cache: { read: readCache, write: writeCache },
   history: { add: addHistory, read: readHistory, view: () => { const h = readHistory(); return [...h, ...sys.operationHistoryView(h)]; } },
   licensing: {
@@ -246,6 +226,7 @@ const channels = createChannels({
   },
 });
 const trusted = (event) => isTrustedSender(event, { webContents: mainWindow?.webContents, pageUrl });
+// The trusted guard dispatches to the single operation barrier in createChannels.
 for (const [name, channel] of Object.entries(channels)) ipcMain.handle(name, (event, ...args) => dispatch(channel, event, args, trusted));
 
 // ---------- window ----------
@@ -274,8 +255,8 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
   win.webContents.once('did-finish-load', () => {
     if (!app.isPackaged) return;
-    setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 3000);
-    setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 4 * 60 * 60 * 1000);
+    setTimeout(() => updater.check().catch(() => {}), 3000);
+    setInterval(() => updater.check().catch(() => {}), 4 * 60 * 60 * 1000);
   });
   win.loadURL(pageUrl);
 }

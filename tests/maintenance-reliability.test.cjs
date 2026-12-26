@@ -34,7 +34,12 @@ function fixture(t) {
   const sys = { setOperationStore() {}, operationHistoryView: () => [], diskFree: async () => null };
   const mocks = {
     electron: { app, shell, net: {}, ipcMain: { handle() {} } },
-    'electron-updater': { autoUpdater: updater },
+    './updates/installed.cjs': { createInstalledUpdater: ({ canApply }) => {
+      updater.canApply = canApply;
+      return { check: async () => { if (!app.isPackaged) return false;
+        try { await updater.checkForUpdates(); return true; } catch { return { ok: false, code: 'updateCheckFailed' }; } },
+      download: async () => true, install: async () => updater.ready && canApply() ? updater.quitAndInstall() : false };
+    } },
     './system.cjs': sys,
     './licensing/index.cjs': { createLicensing: () => ({ entitlements: { featureOf: () => null } }) },
   };
@@ -48,19 +53,26 @@ function fixture(t) {
 test('restart is gated by downloaded state and active changes, including quit and double click', async t => {
   const { call, app, sys, offers, updater } = fixture(t);
   let finish, installs = 0;
-  updater.quitAndInstall = () => { installs++; };
+  updater.quitAndInstall = () => { installs++; return true; };
   assert.equal((await call('update:install')).code, 'notReady');
   offers.remember('junk', { ok: true, data: [{ key: 'userTemp' }] });
   sys.junkClean = () => new Promise(resolve => { finish = resolve; });
   const running = call('junk:clean', ['userTemp']);
   await new Promise(resolve => setImmediate(resolve));
-  updater.emit('update-downloaded', { version: 'next' });
+  updater.ready = true;
   assert.equal((await call('update:install')).code, 'busy');
   app.emit('before-quit');
-  assert.equal(updater.autoInstallOnAppQuit, false);
+  assert.equal(updater.canApply(), false);
   assert.equal(installs, 0);
   finish({ ok: false, error: 'cancelled' });
   await running;
+  // A canceled native quit (false) releases the same channel barrier; a malformed
+  // response also fails closed. Only literal true holds it through exit.
+  updater.quitAndInstall = () => false;
+  assert.equal((await call('update:install')).ok, false);
+  updater.quitAndInstall = () => ({ok:true});
+  assert.equal((await call('update:install')).ok, false);
+  updater.quitAndInstall = () => { installs++; return true; };
   await Promise.all([call('update:install'), call('update:install')]);
   assert.equal(installs, 1);
   assert.equal((await call('junk:clean', ['userTemp'])).code, 'busy');

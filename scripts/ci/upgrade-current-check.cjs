@@ -125,7 +125,7 @@ async function devtools(port) {
     if (pending.has(msg.id)) pending.get(msg.id)(msg);
   };
   ws.onclose = () => { for (const finish of pending.values()) finish({ error: { message: 'DevTools disconnected' } }); };
-  const evalJS = (expression, timeout = 90000) => new Promise((resolve, reject) => {
+  const evalJS = (expression, timeout = 90000, userGesture = false) => new Promise((resolve, reject) => {
     const n = ++id;
     const timer = setTimeout(() => { pending.delete(n); reject(new Error('DevTools request timed out')); }, timeout);
     pending.set(n, msg => {
@@ -133,7 +133,7 @@ async function devtools(port) {
       if (msg.error || msg.result?.exceptionDetails) reject(new Error(JSON.stringify(msg.error || msg.result.exceptionDetails)));
       else resolve(msg.result?.result?.value);
     });
-    try { ws.send(JSON.stringify({ id: n, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })); }
+    try { ws.send(JSON.stringify({ id: n, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true, userGesture } })); }
     catch (e) { clearTimeout(timer); pending.delete(n); reject(e); }
   });
   return { evalJS, close: () => ws.close() };
@@ -311,4 +311,4 @@ async function main() {
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { requireDisposable, rehearsalVersion, rehearsalPackage, feedConfig, quarantineNormalCache, feedServer, OLD, NEXT, FEED, OUTPUT };
+module.exports = { requireDisposable, rehearsalVersion, rehearsalPackage, feedConfig, quarantineNormalCache, feedServer, OLD, NEXT, FEED, OUTPUT, wait, until, freePort, devtools, runExe, installedVersion, serviceIdentity, stopInstalled, installedPids };

@@ -34,6 +34,10 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v4
+      # This experimental migration is intentionally incapable of release, even if tagged.
+      # Remove only in a separately reviewed production migration, after actual Windows proof.
+      - name: block publication on the Velopack experiment
+        run: node scripts/velopack-poc/blocked-release.cjs
       - uses: actions/setup-node@v4
         with:
           node-version: 22

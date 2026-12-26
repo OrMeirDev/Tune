@@ -41,7 +41,7 @@ function createChannels(d) {
     try { return await channel.run(...args); }
     finally { active--; }
   } } : channel;
-  d.updater?.watchBusy?.(() => active > 0, () => { restarting = false; });
+  d.updater?.watchBusy?.(() => active > 0);
   const record = (action, detail, result) => d.history.add(action, result?.operationId ? { ...detail, operationId: result.operationId } : detail);
   // Folders shown on the cleanup page open in Explorer; only folders the last scan reported.
   let junkDirs = new Set();
@@ -85,14 +85,14 @@ function createChannels(d) {
 
   const table = {
     'update:check': { args: [], run: () => d.updater.check() },
-    'update:download': { args: [], run: () => d.updater.download() },
+    'update:download': { args: [], run: async () => (await d.updater.download()) === true ? true : { ok: false, code: 'updateCheckFailed' } },
     'update:install': { args: [], run: async () => {
       if (active || restarting) return busy();
       restarting = true;
       try {
         const result = await d.updater.install();
-        if (result?.ok === false) restarting = false;
-        return result;
+        if (result !== true) { restarting = false; return { ok: false, code: 'notReady' }; }
+        return true;
       } catch { restarting = false; return { ok: false, error: 'update failed' }; }
     } },
     'app:version': { args: [], run: () => d.appVersion() },
