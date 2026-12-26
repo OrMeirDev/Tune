@@ -152,8 +152,8 @@ own end date. The client keeps only the server's public key.
 
 ## Out of scope / limitations
 
-- Payment provider and webhooks (LC13): `/v1/admin/orders` stands in, and `payment_id` UNIQUE is
-  the hook for webhook idempotency. Also out of scope: real email delivery (the outbox table stands
+- Live payment-provider integration (LC13) remains out of scope. The disabled billing boundary and
+  synthetic lifecycle tests below prepare it without enabling checkout. Also out of scope: real email delivery (the outbox table stands
   in), an admin UI, choosing Keygen or our own server, the Postgres adapter, and production key
   management (HSM or secrets manager). There is no key rotation: certificates carry no key id, and
   rotating the code HMAC secret would need a key id on each code row.
@@ -170,3 +170,53 @@ own end date. The client keeps only the server's public key.
   rules). The owner token travels in the JSON body.
 - Not built on the Tune side: storing the device key (DPAPI), clock-rollback detection with a
   last-seen time, the "server unavailable" result, and the UI.
+
+### Subscription boundary (local test foundation, not a live checkout)
+
+The shipping application remains under the **open** policy. The development server does not
+configure billing. The three billing routes return `not_found` until the server is deliberately
+constructed with an adapter and a validated catalogue. The fixture in
+`tests/synthetic-billing.cjs` is not a live payment protocol or an environment option.
+
+- `POST /v1/billing/checkout`: verified owner token, plan ID and client-generated idempotency
+  key. Creates a checkout intent with a price/currency snapshot from an injected catalogue, not
+  the browser. Retries return the same intent for the same owner. No checkout URL or payment is
+  returned or made.
+- `POST /v1/billing/webhook`: adapter verifies the original raw body and headers and translates
+  a trusted, authoritative provider event to the normalized contract in `billing.cjs`. Only
+  confirmed paid events create or extend a license; checkout creation itself has no entitlement.
+  The checkout, owner, amount, currency, subscription, payment and period must match. Each
+  event/payment is persisted once in the same SQLite transaction as the entitlement change.
+  Contradictory identifiers, overlapping periods, and out-of-order events are rejected.
+- `POST /v1/billing/status`: only the authenticated checkout owner sees its paid-through date,
+  temporary encrypted delivery code or resulting license ID. Raw codes are never returned in a
+  webhook response and the existing delivery-box expiration remains in force.
+- The first paid event issues one direct-purchase unit through the existing issuance routine.
+  Renewal updates that same unit's paid-through date and the existing license expiry, including
+  a renewal after expiration (the user may need to recover the license on-device). Redemption
+  after delayed delivery uses the paid-through date, not a new anniversary.
+- Tested candidate policy: a failed payment never adds time; cancellation stops additional
+  renewals without taking away the paid period; a confirmed full refund/chargeback irrevocably
+  revokes the unit using the existing refund routine. These are synthetic acceptance rules,
+  not approved commercial terms. Partial refunds, proration, trials, plan changes, cancellation
+  reversal, and reconciliation of provider event ordering require an approved provider contract
+  and explicit commercial decisions. The adapter must distinguish these cases rather than
+  translate them into an incompatible event.
+
+SQLite schema version 2 adds checkout, event and payment tables only; the existing sales and
+licenses remain untouched. The existing manual and reseller routes still work. In particular,
+an already-issued offline certificate remains valid until its original expiry (up to the
+configured existing certificate TTL, seven days by default). No revocation-is-instant claim.
+
+Before production or customer sales: choose a provider and plan catalogue (pricing, currency,
+taxes, billing intervals, renewal and refund terms), confirm legal/commercial decisions:
+`docs/roadmap/decisions-he.md`; write an authoritative provider adapter and hosted-checkout
+creation/reconciliation flow; choose real verified email delivery; provide persistent and
+backed-up database, operational monitoring, abuse controls, support recovery beyond expired
+delivery boxes, production keys, TLS and signing/updater arrangements. Validate payment retries
+and reordering (including after outages), checkout creation time/expiry and provider clock
+semantics, webhook failure queues, provider sandbox reconciliation, paid-to-desktop workflows,
+and lawful customer data handling. These steps require external accounts or decisions and are
+not implied by passing local tests.
+
+Local verification: `node --test "licensing/**/*.test.cjs"`.

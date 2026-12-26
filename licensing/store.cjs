@@ -9,7 +9,7 @@
 // - one active device per machine per license (partial UNIQUE index).
 const { DatabaseSync } = require('node:sqlite');
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const SCHEMA = `
 CREATE TABLE plans (
   id TEXT PRIMARY KEY,
@@ -158,6 +158,41 @@ CREATE TRIGGER devices_state_once BEFORE UPDATE OF state ON devices
   BEGIN SELECT RAISE(ABORT, 'a released device stays released'); END;
 `;
 
+// Version 2 is additive: existing orders and licences need no backfill or policy change.
+const BILLING_SCHEMA = `
+CREATE TABLE billing_checkouts (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES owners(id),
+  request_key TEXT NOT NULL,
+  plan_id TEXT NOT NULL REFERENCES plans(id),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  currency TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  subscription_id TEXT,
+  unit_id TEXT UNIQUE REFERENCES order_units(id),
+  state TEXT NOT NULL CHECK (state IN ('pending','active','cancelled','revoked')),
+  paid_through INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE(provider, subscription_id),
+  UNIQUE(provider, owner_id, request_key)
+);
+CREATE TABLE billing_payments (
+  provider TEXT NOT NULL,
+  payment_id TEXT NOT NULL,
+  checkout_id TEXT NOT NULL REFERENCES billing_checkouts(id),
+  fingerprint TEXT NOT NULL,
+  PRIMARY KEY(provider, payment_id)
+);
+CREATE TABLE billing_events (
+  provider TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  checkout_id TEXT NOT NULL REFERENCES billing_checkouts(id),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(provider, event_id)
+);
+`;
+
 const camelKey = (k) => k.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
 const camel = (row) => {
   if (!row) return null;
@@ -173,9 +208,13 @@ function migrate(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     // Another process may have migrated while this one waited for the lock.
-    if (version() < SCHEMA_VERSION) {
+    if (version() < 1) {
       db.exec(SCHEMA);
-      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      db.exec('PRAGMA user_version = 1');
+    }
+    if (version() < 2) {
+      db.exec(BILLING_SCHEMA);
+      db.exec('PRAGMA user_version = 2');
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -286,6 +325,23 @@ function openStore(file, { busyTimeoutMs = 5000 } = {}) {
     getIdempotency: (key) => one('SELECT * FROM idempotency_keys WHERE key = ?', key),
     insertIdempotency: (k) => run('INSERT INTO idempotency_keys (key, owner_id, request_hash, license_id, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       k.key, k.ownerId, k.requestHash, k.licenseId, k.deviceId, k.createdAt),
+
+    insertCheckout: (c) => run(`INSERT INTO billing_checkouts
+      (id, owner_id, request_key, plan_id, amount_minor, currency, provider, state, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, c.id, c.ownerId, c.requestKey, c.planId, c.amountMinor, c.currency, c.provider, c.createdAt),
+    getCheckoutByRequest: (provider, ownerId, key) => one('SELECT * FROM billing_checkouts WHERE provider = ? AND owner_id = ? AND request_key = ?', provider, ownerId, key),
+    getCheckout: (id) => one('SELECT * FROM billing_checkouts WHERE id = ?', id),
+    getCheckoutByUnit: (id) => one('SELECT * FROM billing_checkouts WHERE unit_id = ?', id),
+    getCheckoutBySubscription: (provider, id) => one('SELECT * FROM billing_checkouts WHERE provider = ? AND subscription_id = ?', provider, id),
+    activateCheckout: (id, subscriptionId, unitId, paidThrough) => run(`UPDATE billing_checkouts
+      SET subscription_id = ?, unit_id = ?, paid_through = ?, state = 'active' WHERE id = ? AND state = 'pending'`, subscriptionId, unitId, paidThrough, id),
+    extendCheckout: (id, paidThrough) => run("UPDATE billing_checkouts SET paid_through = ? WHERE id = ? AND state = 'active'", paidThrough, id),
+    setCheckoutState: (id, state) => run('UPDATE billing_checkouts SET state = ? WHERE id = ?', state, id),
+    extendLicense: (id, expiresAt) => run("UPDATE licenses SET expires_at = ? WHERE id = ? AND state = 'active' AND expires_at < ?", expiresAt, id, expiresAt),
+    getBillingPayment: (provider, id) => one('SELECT * FROM billing_payments WHERE provider = ? AND payment_id = ?', provider, id),
+    insertBillingPayment: (p) => run('INSERT INTO billing_payments VALUES (?, ?, ?, ?)', p.provider, p.paymentId, p.checkoutId, p.fingerprint),
+    getBillingEvent: (provider, id) => one('SELECT * FROM billing_events WHERE provider = ? AND event_id = ?', provider, id),
+    insertBillingEvent: (e) => run('INSERT INTO billing_events VALUES (?, ?, ?, ?, ?)', e.provider, e.eventId, e.fingerprint, e.checkoutId, e.createdAt),
 
     insertEvent: (e) => run(`INSERT INTO events (at, type, request_id, payment_id, order_id, unit_id, code_id, license_id, device_id, owner_id, detail)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

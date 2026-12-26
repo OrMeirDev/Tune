@@ -15,7 +15,7 @@ const STATUS = {
   invalid_code: 404, not_found: 404,
   method_not_allowed: 405,
   already_redeemed: 409, code_revoked: 409, idempotency_conflict: 409, device_limit: 409, license_inactive: 409,
-  device_released: 409, machine_mismatch: 409, license_required: 409, duplicate_payment: 409,
+  billing_conflict: 409, device_released: 409, machine_mismatch: 409, license_required: 409, duplicate_payment: 409,
   delivery_unavailable: 410,
   payload_too_large: 413,
   rate_limited: 429, too_many_attempts: 429,
@@ -28,6 +28,9 @@ const ROUTES = {
   '/v1/recover': { run: (s, b, c) => s.recover(b, c) },
   '/v1/license/refresh': { run: (s, b, c) => s.refresh(b, c) },
   '/v1/device/release': { run: (s, b, c) => s.releaseDevice(b, c) },
+  '/v1/billing/checkout': { run: (s, b, c) => s.checkout(b, c) },
+  '/v1/billing/status': { run: (s, b, c) => s.checkoutStatus(b, c) },
+  '/v1/billing/webhook': { run: (s, b, c) => s.billingWebhook(b, c), raw: true },
   '/v1/admin/orders': { run: (s, b, c) => s.createOrder(b, c), admin: true },
   '/v1/admin/redeliver': { run: (s, b, c) => s.redeliver(b, c), admin: true },
   '/v1/admin/revoke': { run: (s, b, c) => s.revokeUnit(b, c), admin: true },
@@ -49,7 +52,7 @@ function readBody(req, limit) {
     });
     req.on('end', () => (size > limit
       ? reject(Object.assign(new Error('too large'), { result: 'payload_too_large' }))
-      : resolve(Buffer.concat(chunks).toString('utf8'))));
+      : resolve(Buffer.concat(chunks))));
     req.on('close', () => { if (!req.complete) reject(Object.assign(new Error('aborted'), { aborted: true })); });
   });
 }
@@ -85,21 +88,21 @@ function createServer({ service, adminToken, log = stdoutLog, maxBodyBytes = 16 
     let body;
     try {
       const text = await readBody(req, maxBodyBytes);
-      body = JSON.parse(text);
+      body = route.raw ? text : JSON.parse(text.toString('utf8'));
     } catch (err) {
       // Never the parser's message: it quotes the body, and the body may hold a code.
       if (err.aborted) return write({ ...line, status: 0, result: 'aborted' });
       if (err.result) return send(413, { result: err.result });
       return send(400, { result: 'invalid_request' });
     }
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return send(400, { result: 'invalid_request' });
+    if (!route.raw && (!body || typeof body !== 'object' || Array.isArray(body))) return send(400, { result: 'invalid_request' });
     if (route.codeSuffix) {
       const code = codes.normalize(body.code);
       line.codeSuffix = code ? codes.suffix(code) : null;
     }
 
     try {
-      const out = route.run(service, body, { address, requestId });
+      const out = route.run(service, body, { address, requestId, ...(route.raw ? { headers: req.headers } : {}) });
       return send(STATUS[out.result] || 400, out);
     } catch (err) {
       // Only the error's kind is logged: messages can carry data.

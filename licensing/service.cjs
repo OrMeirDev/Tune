@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const codes = require('./codes.cjs');
 const certificate = require('./certificate.cjs');
 const { verifyRequest } = require('./device.cjs');
+const { createBilling } = require('./billing.cjs');
 const { createLimiter } = require('./rate-limit.cjs');
 
 const MINUTE = 60_000;
@@ -193,10 +194,12 @@ function createService({ store, keys, now = Date.now, plans = DEFAULT_PLANS, ...
         const order = store.getOrder(unit.orderId);
         // LC01: a direct sale belongs to the verified purchaser; a reseller's code to whoever redeems first.
         if (order.channel === 'direct' && order.purchaserEmail !== owner.email) return { result: 'owner_mismatch', codeId: row.id };
+        const checkout = store.getCheckoutByUnit(unit.id);
+        if (checkout && (checkout.state === 'revoked' || at >= checkout.paidThrough)) return { result: 'license_inactive', status: checkout.state === 'revoked' ? 'revoked' : 'expired' };
         if (!store.redeemCode(row.id, at)) return { result: 'already_redeemed', codeId: row.id };
 
         const plan = store.getPlan(order.planId);
-        const license = { id: newId('lic'), codeId: row.id, ownerId: owner.id, planId: plan.id, createdAt: at, expiresAt: plan.licenseDays ? at + plan.licenseDays * DAY : null };
+        const license = { id: newId('lic'), codeId: row.id, ownerId: owner.id, planId: plan.id, createdAt: at, expiresAt: checkout ? checkout.paidThrough : plan.licenseDays ? at + plan.licenseDays * DAY : null };
         const device = { id: newId('dev'), licenseId: license.id, machineId, publicKey, createdAt: at };
         store.insertLicense(license);
         store.insertDevice(device);
@@ -347,29 +350,32 @@ function createService({ store, keys, now = Date.now, plans = DEFAULT_PLANS, ...
     if (!valid) return { result: 'invalid_request' };
     if (!store.getPlan(planId)) return { result: 'invalid_request', field: 'planId' };
 
-    return store.transaction(() => {
-      if (paymentId !== undefined) {
-        const prior = store.getOrderByPayment(paymentId);
-        if (prior) return { result: 'duplicate_payment', orderId: prior.id };
-      }
-      const order = { id: newId('ord'), channel, purchaserEmail, paymentId, planId, createdAt: at };
-      store.insertOrder(order);
-      const ids = { requestId: ctx.requestId, paymentId, orderId: order.id };
-      event('order.created', ids, { channel, planId, quantity });
-      const units = [];
-      for (let seq = 1; seq <= quantity; seq++) {
-        const unitId = newId('unit');
-        const codeId = newId('code');
-        const code = codes.generate();
-        const expiresAt = at + opts.deliveryTtlMs;
-        store.insertUnit({ id: unitId, orderId: order.id, seq });
-        store.insertCode({ id: codeId, unitId, hmac: codes.hmac(keys.codeSecret, code), suffix: codes.suffix(code), createdAt: at });
-        store.insertBox({ codeId, ...seal(code, codeId, expiresAt), expiresAt, createdAt: at });
-        event('code.issued', { ...ids, unitId, codeId }, { suffix: codes.suffix(code) });
-        units.push({ unitId, code: codes.format(code), suffix: codes.suffix(code) });
-      }
-      return { result: 'ok', orderId: order.id, units };
-    });
+    return store.transaction(() => issueOrder({ channel, planId, quantity, purchaserEmail, paymentId, at }, ctx));
+  }
+
+  // Transaction is owned by the caller, including the billing webhook ledger.
+  function issueOrder({ channel, planId, quantity, purchaserEmail, paymentId, at }, ctx) {
+    if (paymentId !== undefined) {
+      const prior = store.getOrderByPayment(paymentId);
+      if (prior) return { result: 'duplicate_payment', orderId: prior.id };
+    }
+    const order = { id: newId('ord'), channel, purchaserEmail, paymentId, planId, createdAt: at };
+    store.insertOrder(order);
+    const ids = { requestId: ctx.requestId, paymentId, orderId: order.id };
+    event('order.created', ids, { channel, planId, quantity });
+    const units = [];
+    for (let seq = 1; seq <= quantity; seq++) {
+      const unitId = newId('unit');
+      const codeId = newId('code');
+      const code = codes.generate();
+      const expiresAt = at + opts.deliveryTtlMs;
+      store.insertUnit({ id: unitId, orderId: order.id, seq });
+      store.insertCode({ id: codeId, unitId, hmac: codes.hmac(keys.codeSecret, code), suffix: codes.suffix(code), createdAt: at });
+      store.insertBox({ codeId, ...seal(code, codeId, expiresAt), expiresAt, createdAt: at });
+      event('code.issued', { ...ids, unitId, codeId }, { suffix: codes.suffix(code) });
+      units.push({ unitId, code: codes.format(code), suffix: codes.suffix(code) });
+    }
+    return { result: 'ok', orderId: order.id, units };
   }
 
   // Re-sending a failed email: the same code from its box, while the box lives. Nothing new is
@@ -378,22 +384,24 @@ function createService({ store, keys, now = Date.now, plans = DEFAULT_PLANS, ...
     const at = now();
     const { unitId } = input || {};
     if (!isStr(unitId, ID)) return { result: 'invalid_request' };
-    return store.transaction(() => {
-      const row = store.getCodeByUnit(unitId);
-      if (!row) return { result: 'not_found' };
-      if (row.state !== 'ready') return { result: 'delivery_unavailable', reason: row.state };
-      const box = store.getBox(row.id);
-      if (!box) return { result: 'delivery_unavailable', reason: 'missing' };
-      if (at >= box.expiresAt) {
-        store.deleteBox(row.id);
-        return { result: 'delivery_unavailable', reason: 'expired' };
-      }
-      let code;
-      try { code = unseal(box); } catch { return { result: 'delivery_unavailable', reason: 'unreadable' }; }
-      if (codes.hmac(keys.codeSecret, code) !== row.hmac) return { result: 'delivery_unavailable', reason: 'unreadable' };
-      event('code.redelivered', { requestId: ctx.requestId, unitId, codeId: row.id }, { suffix: row.suffix });
-      return { result: 'ok', unitId, code: codes.format(code), suffix: row.suffix, expiresAt: box.expiresAt };
-    });
+    return store.transaction(() => deliverUnit(unitId, at, ctx));
+  }
+
+  function deliverUnit(unitId, at, ctx) {
+    const row = store.getCodeByUnit(unitId);
+    if (!row) return { result: 'not_found' };
+    if (row.state !== 'ready') return { result: 'delivery_unavailable', reason: row.state };
+    const box = store.getBox(row.id);
+    if (!box) return { result: 'delivery_unavailable', reason: 'missing' };
+    if (at >= box.expiresAt) {
+      store.deleteBox(row.id);
+      return { result: 'delivery_unavailable', reason: 'expired' };
+    }
+    let code;
+    try { code = unseal(box); } catch { return { result: 'delivery_unavailable', reason: 'unreadable' }; }
+    if (codes.hmac(keys.codeSecret, code) !== row.hmac) return { result: 'delivery_unavailable', reason: 'unreadable' };
+    event('code.redelivered', { requestId: ctx.requestId, unitId, codeId: row.id }, { suffix: row.suffix });
+    return { result: 'ok', unitId, code: codes.format(code), suffix: row.suffix, expiresAt: box.expiresAt };
   }
 
   // Refund or cancellation of one unit. An unredeemed code is revoked (and can never be redeemed
@@ -402,31 +410,38 @@ function createService({ store, keys, now = Date.now, plans = DEFAULT_PLANS, ...
     const at = now();
     const { unitId, reason = 'refund' } = input || {};
     if (!isStr(unitId, ID) || !isStr(reason, REASON)) return { result: 'invalid_request' };
-    return store.transaction(() => {
-      const unit = store.getUnit(unitId);
-      if (!unit) return { result: 'not_found' };
-      const order = store.getOrder(unit.orderId);
-      const row = store.getCodeByUnit(unitId);
-      const ids = { requestId: ctx.requestId, paymentId: order.paymentId, orderId: order.id, unitId, codeId: row.id };
-      if (store.refundUnit(unitId, at)) event('unit.refunded', ids, { reason });
-      if (store.revokeCode(row.id, at)) {
-        store.deleteBox(row.id);
-        event('code.revoked', ids, { reason, suffix: row.suffix });
-      }
-      const license = store.getLicenseByCode(row.id);
-      if (license && store.revokeLicense(license.id, at)) event('license.revoked', { ...ids, licenseId: license.id, ownerId: license.ownerId }, { reason });
-      return {
-        result: 'ok', unitId, codeState: store.getCode(row.id).state,
-        licenseState: license ? store.getLicense(license.id).state : null,
-      };
-    });
+    return store.transaction(() => refundUnit(unitId, reason, at, ctx));
   }
 
+  function refundUnit(unitId, reason, at, ctx) {
+    const unit = store.getUnit(unitId);
+    if (!unit) return { result: 'not_found' };
+    const order = store.getOrder(unit.orderId);
+    const row = store.getCodeByUnit(unitId);
+    const ids = { requestId: ctx.requestId, paymentId: order.paymentId, orderId: order.id, unitId, codeId: row.id };
+    if (store.refundUnit(unitId, at)) event('unit.refunded', ids, { reason });
+    const checkout = store.getCheckoutByUnit(unitId);
+    if (checkout) store.setCheckoutState(checkout.id, 'revoked');
+    if (store.revokeCode(row.id, at)) {
+      store.deleteBox(row.id);
+      event('code.revoked', ids, { reason, suffix: row.suffix });
+    }
+    const license = store.getLicenseByCode(row.id);
+    if (license && store.revokeLicense(license.id, at)) event('license.revoked', { ...ids, licenseId: license.id, ownerId: license.ownerId }, { reason });
+    return {
+      result: 'ok', unitId, codeState: store.getCode(row.id).state,
+      licenseState: license ? store.getLicense(license.id).state : null,
+    };
+  }
+
+  const billing = createBilling({
+    configuration: opts.billing, store, now, ownerOf, newId, issueOrder, refundUnit, deliverUnit, event,
+  });
   const purgeExpired = () => store.transaction(() => store.purgeExpired(now()));
 
   return {
     publicKey, challenge, verify, redeem, recover, refresh, releaseDevice,
-    createOrder, redeliver, revokeUnit, purgeExpired,
+    createOrder, redeliver, revokeUnit, purgeExpired, ...billing,
   };
 }
 
