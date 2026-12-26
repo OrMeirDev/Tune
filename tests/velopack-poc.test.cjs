@@ -10,7 +10,7 @@ const { APP_ID, CHANNEL, FORMAT, message, verifyManifest, matchesAsset, matchesP
 const { createUpdater } = require('../electron/updates/controller.cjs');
 const { createInstalledUpdater } = require('../electron/updates/installed.cjs');
 const { signAsset } = require('../scripts/velopack-poc/fixture.cjs');
-const { runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments } = require('../scripts/velopack-poc/package.cjs');
+const { serviceSignExclusion, runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments } = require('../scripts/velopack-poc/package.cjs');
 const NOW = Date.now();
 const keys = crypto.generateKeyPairSync('ed25519');
 const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' });
@@ -172,7 +172,7 @@ test('packaged default has no live feed; Windows POC packaging refuses real desk
   assert.equal(stage.version,'1.4.3'); assert.equal(stage.build,undefined); assert.equal(stage.devDependencies,undefined);
   const args=packArguments({packageDir:'/fixture/stage',output:'/fixture/out',version:'1.4.3'});
   assert.equal(args[args.indexOf('--packId')+1],APP_ID); assert.equal(args[args.indexOf('--aumid')+1],APP_ID);
-  assert.equal(args[args.indexOf('--channel')+1],CHANNEL); assert.ok(args.includes('--signExclude')); assert.ok(!args.includes('upload')&&!args.includes('publish'));
+  assert.equal(args[args.indexOf('--channel')+1],CHANNEL); assert.ok(!args.includes('--signExclude'),'unsigned fixture does not need a signing exclusion'); assert.ok(!args.includes('upload')&&!args.includes('publish'));
 });
 
 test('the service bundle verifier rejects mutated bytes and additional files', () => {
@@ -309,4 +309,33 @@ test('external build stages have a bounded kill timeout; timeout fails without r
 
 test('real inert child process timeout fails closed (no native build or system changes)',()=>{
   assert.throws(()=>runBuildStage('synthetic hung process',process.execPath,['-e','setInterval(()=>{},1000)'],undefined,100),/synthetic hung process exceeded 1 seconds/);
+});
+
+
+test('second signing excludes only exact manifest-named service PE paths, retains SDK and unrelated signing',()=>{
+  const manifest={files:{'TuneService.exe':'x','BlackSharp.Core.dll':'x','ops.ps1':'x'}};
+  const regex=new RegExp(serviceSignExclusion(manifest).replace(/^\(\?i\)/,''),'i');
+  for(const file of ['C:\\temporary\\resources\\service\\TuneService.exe','C:/temporary/resources/service/BlackSharp.Core.dll'])assert.match(file,regex);
+  for(const file of ['C:/temporary/TuneService.exe','C:/temporary/resources/service/other.dll','C:/temporary/resources/service/ops.ps1','C:/temporary/resources/service/inner/BlackSharp.Core.dll','C:/temporary/resources/service/BlackSharpXCore.dll','C:/temporary/resources/app.asar.unpacked/node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node','C:/temporary/resources/service2/BlackSharp.Core.dll'])assert.doesNotMatch(file,regex);
+  assert.throws(()=>serviceSignExclusion({files:{'../foreign.dll':'x','TuneService.exe':'x'}}));
+  // VPK 1.2.161 uses .NET Regex.IsMatch(fullPath), so exercise the same actual regex
+  // engine on Windows in addition to the portable equivalent above.
+  if(process.platform==='win32'){
+    const cases=[['C:\\temp\\resources\\service\\TuneService.exe',true],['C:/temp/resources/service/BlackSharp.Core.dll',true],['C:/temp/resources/service/other.dll',false],['C:/temp/TuneService.exe',false],['C:/temp/resources/app.asar.unpacked/node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node',false]];
+    const encoded=Buffer.from(JSON.stringify({regex:serviceSignExclusion(manifest),cases})).toString('base64');
+    const cmd="$ErrorActionPreference='Stop'; $x=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+encoded+"'))|ConvertFrom-Json; foreach($case in $x.cases){if([Text.RegularExpressions.Regex]::IsMatch([string]$case[0],$x.regex) -ne [bool]$case[1]){throw 'VPK regex selection mismatch'}}; 'PASS exact .NET regex'";
+    assert.match(require('node:child_process').execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',cmd],{encoding:'utf8',timeout:15000}),/PASS exact .NET regex/);
+  }
+});
+
+test('manifest verification refuses a modified original service vendor DLL after signing',()=>{
+  const root=temp();
+  try{
+    fs.writeFileSync(path.join(root,'TuneService.exe'),'synthetic signed service');
+    const vendor=path.join(root,'BlackSharp.Core.dll');fs.writeFileSync(vendor,'pinned original bytes');
+    const m={version:require('../electron/privilege/service-version.cjs'),files:Object.fromEntries(fs.readdirSync(root).map(name=>[name,sha(fs.readFileSync(path.join(root,name))).toUpperCase()]))};
+    verifyServiceBundle(root,m);
+    fs.appendFileSync(vendor,'synthetic second signature');
+    assert.throws(()=>verifyServiceBundle(root,m),/service bytes changed after manifest: BlackSharp.Core.dll/);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

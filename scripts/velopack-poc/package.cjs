@@ -64,12 +64,21 @@ function verifyServiceBundle(dir, manifest) {
     assert.equal(digest(file), manifest.files[name], 'service bytes changed after manifest: ' + name);
   }
 }
-function packArguments({ packageDir, output, version, channel = CHANNEL, thumbprint = null, signedFixture = false }) {
+// Upstream pinned VPK matches against full file paths. Only the known service manifest's
+// PE files are already frozen (TuneService signed, vendor DLLs checksum-pinned). Never
+// exclude arbitrary DLLs, similarly named files outside resources/service, or native SDK.
+function serviceSignExclusion(manifest){
+  const names=Object.keys(manifest?.files||{}).filter(name=>/\.(exe|dll)$/i.test(name));
+  assert.ok(names.includes('TuneService.exe')&&names.every(name=>/^[A-Za-z0-9_.-]+\.(exe|dll)$/i.test(name)),'verified service PE names required');
+  return '(?i)(^|[\\\\/])resources[\\\\/]service[\\\\/](?:'+names.sort().map(name=>name.replace(/\./g,'\\.')).join('|')+')$';
+}
+function packArguments({ packageDir, output, version, channel = CHANNEL, thumbprint = null, signedFixture = false, manifest }) {
   assert.ok(channel === CHANNEL && (!thumbprint && !signedFixture || thumbprint && signedFixture) || channel === PRODUCTION_CHANNEL && thumbprint && !signedFixture, 'channel/signing mismatch');
   const args = ['tool', 'run', 'vpk', 'pack', '--skip-updates', '--packId', APP_ID, '--packTitle', 'Tune',
     '--packVersion', version, '--packDir', packageDir, '--mainExe', 'Tune.exe', '--runtime', 'win-x64',
     '--channel', channel, '--aumid', APP_ID, '--icon', path.join(ROOT, 'build', 'icon.ico'),
-    '--outputDir', output, '--delta', 'None', '--noPortable', '--signExclude', '(?i)(^|[\\\\/])TuneService\\.exe$'];
+    '--outputDir', output, '--delta', 'None', '--noPortable'];
+  if (thumbprint) args.push('--signExclude', serviceSignExclusion(manifest));
   if (thumbprint) args.push('--signParams', signedFixture ? fixtureSignParams(thumbprint) : signParams(thumbprint));
   return args;
 }
@@ -165,7 +174,7 @@ async function main(argv = process.argv.slice(2)) {
     win32metadata: { ProductName: 'Tune', FileDescription: 'Tune', 'requested-execution-level': 'asInvoker' } });
   await verifyPackaged(path.join(packageDir, 'resources'), manifest, config);
   const release = path.join(output, 'feed');
-  runBuildStage('Velopack native packaging','dotnet',packArguments({packageDir,output:release,version,channel,thumbprint,signedFixture}));
+  runBuildStage('Velopack native packaging','dotnet',packArguments({packageDir,output:release,version,channel,thumbprint,signedFixture,manifest}));
   const name = fs.readdirSync(release).find(n => n.endsWith('-full.nupkg'));
   assert.ok(name, 'full update package missing');
   const unpack = path.join(output, 'verified-package');
@@ -203,4 +212,4 @@ async function main(argv = process.argv.slice(2)) {
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };
+module.exports = { serviceSignExclusion, runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };

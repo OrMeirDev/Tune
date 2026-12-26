@@ -63,7 +63,7 @@ test('signed preparation refuses real PC, ambient signing, unverified certificat
   for(const patch of [{Status:'NotSigned'},{Thumbprint:'B'.repeat(40)},{Timestamped:false},{SelfSigned:true},{ExpiresUtc:now-1}])assert.throws(()=>assertSignatureResult({...valid,...patch},signer));
   assert.throws(()=>packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:PRODUCTION_CHANNEL}));
   assert.throws(()=>packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:CHANNEL,thumbprint:signer}));
-  const args=packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:PRODUCTION_CHANNEL,thumbprint:signer});
+  const args=packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:PRODUCTION_CHANNEL,thumbprint:signer,manifest:{files:{'TuneService.exe':'fixture','BlackSharp.Core.dll':'fixture'}}});
   assert.equal(args[args.indexOf('--channel')+1],PRODUCTION_CHANNEL);assert.equal(args[args.indexOf('--signParams')+1],signParams(signer));assert.match(args[args.indexOf('--signExclude')+1],/TuneService/);
   assert.equal(args[args.indexOf('--delta')+1],'None');
 });
@@ -103,7 +103,7 @@ test('signed test fixture permits only a hosted throwaway signing mode and keeps
   const env={CI:'true',GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows',TUNE_VELOPACK_POC:'1',TUNE_VELOPACK_SIGNED_FIXTURE:'1',TUNE_CI_SIGNER:signer,CSC_LINK:'fixture',CSC_KEY_PASSWORD:'synthetic'};
   assert.equal(requireSignedFixture(env,'win32'),signer);
   for(const patch of [{TUNE_VELOPACK_RELEASE_PREPARE:'1'},{TUNE_RELEASE_METADATA_KEY_FILE:'other'},{VPK_SIGN_PARAMS:'ambient'},{RUNNER_ENVIRONMENT:'self-hosted'}])assert.throws(()=>requireSignedFixture({...env,...patch},'win32'));
-  const args=packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:CHANNEL,thumbprint:signer,signedFixture:true});
+  const args=packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:CHANNEL,thumbprint:signer,signedFixture:true,manifest:{files:{'TuneService.exe':'fixture','BlackSharp.Core.dll':'fixture'}}});
   assert.equal(args[args.indexOf('--channel')+1],CHANNEL);assert.match(args[args.indexOf('--signParams')+1],/\/sha1 A{40} \/fd SHA256/);
   assert.throws(()=>packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:PRODUCTION_CHANNEL,thumbprint:signer,signedFixture:true}));
 });

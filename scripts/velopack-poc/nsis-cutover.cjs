@@ -19,6 +19,15 @@ async function cutover(fixture,old,targetSetup){
   assert.ok(!fs.existsSync(profile)&&!fs.existsSync(oldExe)&&!fs.existsSync(instRoot)&&serviceAbsent(),'fresh runner cutover required');
   const installer=path.join(ROOT,old.folder,'Tune-Setup-'+old.version+'.exe');
   assert.equal(hash(installer),old.hash,'published baseline installer digest');
+  fs.mkdirSync(profile,{recursive:true});
+  const marker='TUNE_POC_'+crypto.randomUUID(),id=crypto.randomUUID();
+  fs.writeFileSync(path.join(profile,'settings.json'),JSON.stringify({lang:'he',sound:false}));
+  fs.writeFileSync(path.join(profile,'history.json'),JSON.stringify([{id,action:'service',detail:{installed:true},at:new Date().toISOString()}]));
+  dpapi('write',marker);
+  assert.ok(fs.existsSync(path.join(profile,'Local State')),'Chromium profile key persisted before old Setup');
+  dpapi('read',marker);
+  let expected=profileHashes(profile);
+  console.log('PASS pre-NSIS isolated DPAPI profile preflight '+old.version);
   const oldChild=Native(installer,['/S']);
   await until('NSIS install exits',()=>oldChild.exitCode!==null,240);assert.equal(oldChild.exitCode,0);
   assert.equal(installedVersion(oldExe),old.version);assert.equal(installedPids(oldExe).length,0,'old installer may not launch live updater');
@@ -28,12 +37,16 @@ async function cutover(fixture,old,targetSetup){
   }else{
     const oldService=await until('old service running',()=>serviceSnapshot(),120);assert.equal(oldService.version,old.service);
   }
-  fs.mkdirSync(profile,{recursive:true});
-  const marker='TUNE_POC_'+crypto.randomUUID(),id=crypto.randomUUID();
-  fs.writeFileSync(path.join(profile,'settings.json'),JSON.stringify({lang:'he',sound:false}));
-  fs.writeFileSync(path.join(profile,'history.json'),JSON.stringify([{id,action:'service',detail:{installed:true},at:new Date().toISOString()}]));
-  dpapi('write',marker);dpapi('read',marker);
-  const expected=profileHashes(profile),backup=path.join(fixture,'nsis-profile-backup-'+old.version);
+  // Old setup must not corrupt an existing protected profile. Prove its actual encrypted
+  // bytes before setup, then re-read after the old setup before making the backup.
+  assert.deepEqual(profileHashes(profile),expected);
+  dpapi('read',marker);
+  // Chromium may update Local State bookkeeping on a successful read; backup the exact
+  // post-read bytes, and still demand identical settings/history/licence bytes.
+  const afterRead=profileHashes(profile);
+  for(const name of ['settings.json','history.json','license.bin'])assert.equal(afterRead[name],expected[name]);
+  expected=afterRead;
+  const backup=path.join(fixture,'nsis-profile-backup-'+old.version);
   fs.cpSync(profile,backup,{recursive:true,errorOnExist:true,force:false});assert.deepEqual(profileHashes(backup),expected);
   const un=Native(oldUninstall,['/S']);await until('old NSIS uninstall exits',()=>un.exitCode!==null,180);assert.equal(un.exitCode,0);
   await until('old NSIS app and service removed before new Setup',()=>!fs.existsSync(oldExe)&&!fs.existsSync(oldUninstall)&&serviceAbsent(),120);

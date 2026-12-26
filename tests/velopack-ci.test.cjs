@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'), assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const { moveInterruptedCurrent, requireAcceptanceRunner, assertLockedRefusal }=require('../scripts/velopack-poc/acceptance.cjs');
+const { dpapiFailure, moveInterruptedCurrent, requireAcceptanceRunner, assertLockedRefusal }=require('../scripts/velopack-poc/acceptance.cjs');
 const BRANCH='refs/heads/experiment/velopack-qa-integrated-20261226';
 const env={CI:'true',GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows',TUNE_VELOPACK_POC:'1',GITHUB_REF:BRANCH,GITHUB_EVENT_NAME:'push'};
 test('acceptance guard requires exact opted-in experiment branch on disposable hosted Windows',()=>{
@@ -73,4 +73,20 @@ test('repair fixture fails closed on persistent lock, live process or unexpected
   assert.equal(attempts,3);time=0;
   await assert.rejects(moveInterruptedCurrent(inst,'backup',{...base,processes:()=>[],rename:()=>{throw Object.assign(Error('missing'),{code:'ENOENT'});}}),/missing/);
   assert.equal(time,0);
+});
+
+
+test('DPAPI fixture diagnostic reveals bounded stage, exit code and timeout only, no fixture marker',()=>{
+  const failure=dpapiFailure('write',{stderr:'DPAPI synthetic stage reached: profile\nDPAPI synthetic stage reached: ready\nprivate marker',code:'ETIMEDOUT',signal:'SIGTERM',status:null});
+  assert.match(failure.message,/write failed at ready \(exit unknown, code ETIMEDOUT, signal SIGTERM\)/);
+  assert.doesNotMatch(failure.message,/private marker/);
+  assert.match(dpapiFailure('read',{stderr:'DPAPI synthetic stage reached: ready\nFAIL synthetic DPAPI stage: read',status:1}).message,/read failed at read .*exit 1/);
+});
+
+test('legacy cutover proves protected profile before old Setup, after old Setup and after new Setup',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/nsis-cutover.cjs'),'utf8');
+  const write=source.indexOf("dpapi('write',marker)"),old=source.indexOf('const oldChild=Native'),backup=source.indexOf('const backup=path.join'),uninstall=source.indexOf('const un=Native'),newSetup=source.indexOf('const setup=Native');
+  assert.ok(write<old&&old<backup&&backup<uninstall&&uninstall<newSetup);
+  assert.match(source.slice(old,backup),/assert\.deepEqual\(profileHashes\(profile\),expected\);\s+dpapi\('read',marker\)/);
+  assert.match(source.slice(newSetup),/licensing.data.storage,'dpapi'/);
 });

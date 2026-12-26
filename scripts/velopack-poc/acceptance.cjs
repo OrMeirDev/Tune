@@ -93,14 +93,19 @@ async function checkState(app,state,version=null){
   if (state === 'error') assert.equal(checked?.ok, false); else assert.equal(checked, true);
   await until('update state '+state,()=>app.evalJS("window.__pocUpdate.some(s=>s.state==="+JSON.stringify(state)+(version?"&&s.version==="+JSON.stringify(version):"")+")"),90);
 }
+function dpapiFailure(mode,e){
+  const combined=String(e.stderr||'')+'\n'+String(e.stdout||'');
+  const stage=combined.match(/FAIL synthetic DPAPI stage: (guard|profile|ready|availability|write|read|plaintext|quit)\b/)?.[1]||
+    [...combined.matchAll(/DPAPI synthetic stage reached: (guard|profile|ready|availability|write|read|plaintext|quit)\b/g)].at(-1)?.[1]||'process';
+  const code=['ETIMEDOUT','ENOENT','EACCES','EPERM','EPIPE','ENOBUFS','UNKNOWN'].includes(e.code)?e.code:'unknown';
+  const signal=['SIGTERM','SIGKILL','SIGINT'].includes(e.signal)?e.signal:'none';
+  return Error('DPAPI synthetic '+mode+' failed at '+stage+' (exit '+(Number.isInteger(e.status)?e.status:'unknown')+', code '+code+', signal '+signal+')');
+}
 function dpapi(mode,marker){
   const electron=path.join(ROOT,'node_modules','electron','dist','electron.exe');
   let output;
   try{output=runExe(electron,[path.join(__dirname,'profile-dpapi-probe.cjs'),mode,marker],90000);}
-  catch(e){
-    const stage=String(e.stderr||'').match(/FAIL synthetic DPAPI stage: (guard|profile|ready|availability|write|read|plaintext|quit)\b/)?.[1]||'process';
-    throw Error('DPAPI synthetic '+mode+' failed at '+stage+' (exit '+(Number.isInteger(e.status)?e.status:'unknown')+')');
-  }
+  catch(e){throw dpapiFailure(mode,e);}
   assert.match(output,/PASS synthetic profile marker encrypted and readable by same Windows user/);
 }
 function flipByte(file){
@@ -319,4 +324,4 @@ async function main(){
   }
 }
 if(require.main===module)main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-module.exports={moveInterruptedCurrent,requireAcceptanceRunner,assertLockedRefusal,serviceSnapshot,serviceAbsent,Native,openStub,closeApp,button,go,dpapi,assertProfile};
+module.exports={dpapiFailure,moveInterruptedCurrent,requireAcceptanceRunner,assertLockedRefusal,serviceSnapshot,serviceAbsent,Native,openStub,closeApp,button,go,dpapi,assertProfile};

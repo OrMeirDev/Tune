@@ -3,7 +3,7 @@
 const {requireAcceptanceRunner}=require('./acceptance.cjs');
 const path=require('node:path'),{app,safeStorage}=require('electron');
 const {runProfileProbe}=require('./dpapi-profile.cjs');
-try{requireAcceptanceRunner();
+try{console.error('DPAPI synthetic stage reached: guard');requireAcceptanceRunner();
   const [mode,marker]=process.argv.slice(2);
   runProfileProbe({app,safeStorage,profile:path.join(process.env.APPDATA,'Tune'),mode,marker});
 }
