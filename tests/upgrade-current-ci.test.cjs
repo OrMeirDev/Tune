@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { requireDisposable, rehearsalVersion, rehearsalPackage, feedConfig, feedServer, OLD, NEXT, FEED, OUTPUT } = require('../scripts/ci/upgrade-current-check.cjs');
+const { requireDisposable, rehearsalVersion, rehearsalPackage, feedConfig, quarantineNormalCache, feedServer, OLD, NEXT, FEED, OUTPUT } = require('../scripts/ci/upgrade-current-check.cjs');
 const { REQUIRED } = require('../scripts/ci/release-gate.cjs');
 
 test('current-upgrade harness refuses desktops and self-hosted or non-Windows CI', () => {
@@ -66,9 +66,48 @@ test('loopback feed serves exact update files and cache-busting query only, no a
   }
 });
 
+function upgradeJob(text) {
+  return text.replace(/\r\n/g, '\n').split(/^  upgrade:\n/m)[1];
+}
+test('updater cache isolation preserves preexisting runner bytes, including on cleanup', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tune-ci-cache-'));
+  const name = 'tune-ci-updater-11111111-1111-4111-8111-111111111111';
+  const normal = path.join(root, 'tune-updater');
+  try {
+    fs.mkdirSync(normal); fs.writeFileSync(path.join(normal, 'old'), 'prior installer cache');
+    const restore = quarantineNormalCache(root, name);
+    assert.equal(fs.existsSync(normal), false);
+    assert.throws(() => {
+      try {
+        fs.mkdirSync(normal); fs.writeFileSync(path.join(normal, 'new'), 'rehearsal bytes');
+        throw new Error('simulated acceptance failure');
+      } finally { restore(); }
+    }, /simulated acceptance failure/);
+    restore();
+    assert.equal(fs.readFileSync(path.join(normal, 'old'), 'utf8'), 'prior installer cache');
+    assert.equal(fs.existsSync(path.join(normal, 'new')), false);
+    assert.equal(fs.readFileSync(path.join(root, name + '-generated', 'new'), 'utf8'), 'rehearsal bytes');
+    assert.equal(fs.existsSync(path.join(root, name + '-preserved')), false);
+    // Already existing quarantine names are rejected; no production cache is touched.
+    assert.throws(() => quarantineNormalCache(root, name), /unique cache quarantine/);
+    assert.equal(fs.readFileSync(path.join(normal, 'old'), 'utf8'), 'prior installer cache');
+    const fresh = 'tune-ci-updater-22222222-2222-4222-8222-222222222222';
+    fs.rmSync(normal, { recursive: true });
+    const restoreFresh = quarantineNormalCache(root, fresh);
+    fs.mkdirSync(normal); fs.writeFileSync(path.join(normal, 'new'), 'fresh fixture');
+    restoreFresh();
+    assert.equal(fs.existsSync(normal), false);
+    assert.equal(fs.readFileSync(path.join(root, fresh + '-generated', 'new'), 'utf8'), 'fresh fixture');
+    fs.writeFileSync(normal, 'unexpected file');
+    assert.throws(() => quarantineNormalCache(root, 'tune-ci-updater-33333333-3333-4333-8333-333333333333'), /unexpected updater cache type/);
+    assert.equal(fs.readFileSync(normal, 'utf8'), 'unexpected file');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('both published upgrades remain required before the original test artifact, no rehearsal upload', () => {
-  const ci = fs.readFileSync(path.join(__dirname, '../.github/workflows/ci.yml'), 'utf8');
-  const upgrade = ci.split(/^  upgrade:\n/m)[1];
+  const ci = fs.readFileSync(path.join(__dirname, '../.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const upgrade = upgradeJob(ci);
+  assert.equal(upgradeJob(ci.replace(/\n/g, '\r\n')), upgrade, 'Windows CRLF checkout must parse identically');
   assert.ok(upgrade);
   const a = upgrade.indexOf('./scripts/ci/upgrade-check.ps1');
   const b = upgrade.indexOf('node scripts/ci/upgrade-current-check.cjs');

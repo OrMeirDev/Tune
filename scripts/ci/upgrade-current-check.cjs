@@ -47,6 +47,33 @@ function feedConfig(cacheName) {
   assert.match(cacheName, /^tune-ci-updater-[a-f0-9-]{36}$/);
   return 'provider: generic\nurl: ' + FEED + '\nuseMultipleRangeRequest: false\nupdaterCacheDirName: ' + cacheName + '\n';
 }
+// The earlier installer-only rehearsal can legitimately leave a normal NSIS update cache.
+// Preserve it on this disposable runner, never reuse it as evidence for the new feed, and
+// restore the original directory even if the updater rehearsal fails. No recursive deletion.
+function quarantineNormalCache(localAppData, cacheName) {
+  assert.match(cacheName, /^tune-ci-updater-[a-f0-9-]{36}$/);
+  const normal = path.join(localAppData, 'tune-updater');
+  const saved = path.join(localAppData, cacheName + '-preserved');
+  const generated = path.join(localAppData, cacheName + '-generated');
+  const info = file => {
+    try { return fs.lstatSync(file); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  };
+  const safeDirectory = file => {
+    const stat = info(file);
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('unexpected updater cache type: ' + path.basename(file));
+    return !!stat;
+  };
+  assert.ok(!info(saved) && !info(generated), 'unique cache quarantine must not exist');
+  const hadNormal = safeDirectory(normal);
+  if (hadNormal) fs.renameSync(normal, saved);
+  let restored = false;
+  return () => {
+    if (restored) return;
+    if (safeDirectory(normal)) fs.renameSync(normal, generated);
+    if (hadNormal) fs.renameSync(saved, normal);
+    restored = true;
+  };
+}
 function feedServer(directory, requests = []) {
   const names = new Set(['latest.yml', 'Tune-Setup-' + NEXT + '.exe', 'Tune-Setup-' + NEXT + '.exe.blockmap']);
   return http.createServer((req, res) => {
@@ -167,14 +194,14 @@ async function main() {
   const cacheName = 'tune-ci-updater-' + crypto.randomUUID();
   const cacheDirectory = path.join(process.env.LOCALAPPDATA, cacheName);
   assert.ok(!fs.existsSync(cacheDirectory), 'old updater fixture has a unique, empty cache');
-  assert.ok(!fs.existsSync(path.join(process.env.LOCALAPPDATA, 'tune-updater')), 'preceding installer-only rehearsal must not populate the normal updater cache');
   assert.equal(sha256(oldSetup), OLD_SHA, 'published installer checksum');
   assert.ok(!fs.existsSync(out), 'isolated build output must not exist');
   const requests = [];
   const server = feedServer(out, requests);
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(FEED_PORT, '127.0.0.1', resolve); });
-  let installed = false;
+  let installed = false, restoreCache = null;
   try {
+    restoreCache = quarantineNormalCache(process.env.LOCALAPPDATA, cacheName);
     // Only this CI working tree is changed, restored byte-for-byte before installation/testing.
     try {
       fs.writeFileSync(pkgFile, JSON.stringify(rehearsalPackage(JSON.parse(original)), null, 2) + '\n');
@@ -278,9 +305,10 @@ async function main() {
     } finally {
       server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
       // Remove only the uniquely named temporary updater fixture, never a production cache.
-      fs.rmSync(cacheDirectory, { recursive: true, force: true });
+      try { fs.rmSync(cacheDirectory, { recursive: true, force: true }); }
+      finally { restoreCache?.(); }
     }
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { requireDisposable, rehearsalVersion, rehearsalPackage, feedConfig, feedServer, OLD, NEXT, FEED, OUTPUT };
+module.exports = { requireDisposable, rehearsalVersion, rehearsalPackage, feedConfig, quarantineNormalCache, feedServer, OLD, NEXT, FEED, OUTPUT };
