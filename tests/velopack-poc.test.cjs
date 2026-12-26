@@ -125,7 +125,10 @@ test('actual stable native SDK FileSource downloads a signed synthetic package; 
   const root=temp(), feed=path.join(root,'feed'), pkg=path.join(root,'packages'), current=path.join(root,'current');
   try {
     for(const dir of [feed,pkg,current])fs.mkdirSync(dir);
-    const metadata = version => '<package><metadata><id>'+APP_ID+'</id><version>'+version+'</version><channel>'+CHANNEL+'</channel><title>Tune</title><authors>Tune</authors><description>fixture</description></metadata></package>';
+    // Velopack 1.2.161 bundle.rs requires mainExe on Windows (in addition to id/version).
+    // Both the installed sq.version and downloaded nuspec must be valid there. Match the
+    // upstream Windows fixture metadata, without putting an executable in this test.
+    const metadata = version => '<package><metadata><id>'+APP_ID+'</id><version>'+version+'</version><channel>'+CHANNEL+'</channel><title>Tune</title><authors>Tune</authors><description>fixture</description><mainExe>Tune.exe</mainExe><os>win</os><rid>win-x64</rid><machineArchitecture>x64</machineArchitecture></metadata></package>';
     const manifest=path.join(current,'sq.version'), exe=path.join(root,'Update.exe');
     fs.writeFileSync(manifest,metadata('1.4.2')); fs.writeFileSync(exe,'inert placeholder; must never run');
     const bytes=fixtureZip([[APP_ID+'.nuspec',metadata('1.4.3')],['lib/app/fixture.txt','not executable']]);
