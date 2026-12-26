@@ -10,8 +10,9 @@
 #    is rolled back (audit TUN-12, scripts/ci/service-update-check.cjs)
 # 4) silent uninstall removes Tune and the service
 # When the service isn't running, Windows' own record of why is printed.
+param([switch]$Velopack)
 $ErrorActionPreference = 'Stop'
-if ($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'installer-check changes the machine: it runs only on a disposable CI runner' }
+if ($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'installer-check changes the machine: it runs only on a disposable CI runner' }
 
 $script:failures = 0
 function Check([string]$name, [bool]$cond, $got = $null) {
@@ -48,17 +49,31 @@ function Writers([string]$path) {
   } | Where-Object { $_ -notin @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') })
 }
 
-$setup = Get-ChildItem -LiteralPath release -Filter 'Tune-Setup-*.exe' | Select-Object -First 1
-if (-not $setup) { throw 'no installer in release/' }
-$inst = Join-Path $env:LOCALAPPDATA 'Programs\Tune'
+if ($Velopack) {
+  $setup = Get-ChildItem -LiteralPath 'velopack-poc-output/1.4.3/feed' -Filter '*-Setup.exe' | Select-Object -First 1
+  $installRoot = Join-Path $env:RUNNER_TEMP 'tune-signed-service-fixture'
+  if (Test-Path -LiteralPath $installRoot) { throw 'fixture already exists' }
+  $inst = Join-Path $installRoot 'current'
+} else {
+  $setup = Get-ChildItem -LiteralPath release -Filter 'Tune-Setup-*.exe' | Select-Object -First 1
+  $inst = Join-Path $env:LOCALAPPDATA 'Programs\Tune'
+}
+if (-not $setup) { throw 'no installer' }
 $svcRoot = Join-Path $env:ProgramFiles 'Tune Service'
 $manifest = Get-Content -LiteralPath electron/privilege/service-manifest.json -Raw | ConvertFrom-Json
 $expected = [string]$manifest.version
 
 # 1) install
-$p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+if ($Velopack) {
+  $p = Start-Process -FilePath $setup.FullName -ArgumentList '--silent', '--installto', ('"' + $installRoot + '"') -Wait -PassThru
+} else { $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru }
 Check 'install: the installer exits 0' ($p.ExitCode -eq 0) $p.ExitCode
 Check 'install: Tune.exe in the per-user folder' (Test-Path -LiteralPath (Join-Path $inst 'Tune.exe'))
+if ($Velopack) {
+  Check 'installer does not silently register service' (-not (Get-Service TuneService -ErrorAction SilentlyContinue))
+  $optin = Install-ViaTune
+  Check 'explicit service opt-in exits successfully' ($optin.code -eq 0 -and $optin.result.ok) $optin.text
+}
 $running = Until { $s = Get-Service TuneService -ErrorAction SilentlyContinue; $s -and $s.Status -eq 'Running' } 90
 Check 'install: the background service is installed and running' $running ((Get-Service TuneService -ErrorAction SilentlyContinue).Status)
 if (-not $running) {
@@ -170,7 +185,11 @@ node scripts/ci/service-update-check.cjs $bundle
 Check 'update: a version that never starts is rolled back (service-update-check)' ($LASTEXITCODE -eq 0) $LASTEXITCODE
 
 # 4) uninstall (the NSIS uninstaller hands over to a copy of itself: wait for its effects)
-$p = Start-Process -FilePath (Join-Path $inst 'Uninstall Tune.exe') -ArgumentList '/S' -Wait -PassThru
+if ($Velopack) {
+  $remove = Start-Process -FilePath (Join-Path $inst 'Tune.exe') -ArgumentList '--uninstall-service' -Wait -PassThru
+  Check 'explicit service removal exits successfully' ($remove.ExitCode -eq 0) $remove.ExitCode
+  $p = Start-Process -FilePath (Join-Path $installRoot 'Update.exe') -ArgumentList '--silent','uninstall' -Wait -PassThru
+} else { $p = Start-Process -FilePath (Join-Path $inst 'Uninstall Tune.exe') -ArgumentList '/S' -Wait -PassThru }
 Check 'uninstall: the uninstaller exits 0' ($p.ExitCode -eq 0) $p.ExitCode
 $gone = Until { -not (Get-Service TuneService -ErrorAction SilentlyContinue) } 90
 Check 'uninstall: the service is removed' $gone

@@ -15,7 +15,9 @@ const path = require('node:path');
 const asar = require('@electron/asar');
 
 const root = path.join(__dirname, '..', '..');
-const unpacked = path.join(root, 'release', 'win-unpacked');
+const velo = process.argv[2] === '--velopack';
+const unpacked = velo ? path.join(root,'velopack-poc-output','1.4.3','verified-package','lib','app') : path.join(root,'release','win-unpacked');
+const installerDir = velo ? path.join(root,'velopack-poc-output','1.4.3','feed') : path.join(root,'release');
 const failures = [];
 const check = (name, cond, got) => {
   console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${got !== undefined ? ` (${JSON.stringify(got).slice(0, 400)})` : ''}`);
@@ -45,8 +47,8 @@ function packedFiles() {
   // proves electron-builder didn't sign it again after it was hashed)
   const signer = process.env.TUNE_CI_SIGNER;
   if (signer) {
-    const setup = fs.readdirSync(path.join(root, 'release')).find((n) => /^Tune-Setup-.*\.exe$/.test(n));
-    for (const f of [path.join(unpacked, 'Tune.exe'), path.join(service, 'TuneService.exe'), path.join(root, 'release', setup)]) {
+    const setup = fs.readdirSync(installerDir).find((n) => velo ? n.endsWith('-Setup.exe') : /^Tune-Setup-.*\.exe$/.test(n));
+    for (const f of [path.join(unpacked, 'Tune.exe'), path.join(service, 'TuneService.exe'), path.join(installerDir, setup)]) {
       const s = execFileSync('powershell.exe', ['-NoProfile', '-Command', `$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules'); $s = Get-AuthenticodeSignature -LiteralPath '${f}'; "$($s.Status)|$($s.SignerCertificate.Thumbprint)"`], { encoding: 'utf8' }).trim();
       check(`signed: ${path.basename(f)}`, s === `Valid|${signer}`, s);
     }

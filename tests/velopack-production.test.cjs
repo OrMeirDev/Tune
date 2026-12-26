@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), crypto = require('node:crypto');
 const { APP_ID, CHANNEL, PRODUCTION_CHANNEL, verifyManifest } = require('../electron/updates/manifest.cjs');
 const { REPO, MANIFEST_URL, productionConfig, readProductionManifest } = require('../electron/updates/production-source.cjs');
-const { requireProductionPreparation, signParams, assertSignatureResult, signProductionAsset } = require('../scripts/velopack-poc/production.cjs');
+const { requireProductionPreparation, requireSignedFixture, signParams, assertSignatureResult, signProductionAsset } = require('../scripts/velopack-poc/production.cjs');
 const { packArguments } = require('../scripts/velopack-poc/package.cjs');
 const { createUpdater } = require('../electron/updates/controller.cjs');
 const keys = crypto.generateKeyPairSync('ed25519'), pub = keys.publicKey.export({ type:'spki',format:'pem' }).toString(),
@@ -66,4 +66,43 @@ test('signed preparation refuses real PC, ambient signing, unverified certificat
   const args=packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:PRODUCTION_CHANNEL,thumbprint:signer});
   assert.equal(args[args.indexOf('--channel')+1],PRODUCTION_CHANNEL);assert.equal(args[args.indexOf('--signParams')+1],signParams(signer));assert.match(args[args.indexOf('--signExclude')+1],/TuneService/);
   assert.equal(args[args.indexOf('--delta')+1],'None');
+});
+
+
+test('ordinary CI retains native security and old cutover gates; dist cannot publish',()=>{
+  const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
+  const root=path.join(__dirname,'..'), ci=fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'), release=fs.readFileSync(path.join(root,'.github/workflows/release.yml'),'utf8');
+  for(const required of ['--signed-fixture-config','packaged-check.cjs --velopack','dpapi-users-check.ps1','service-deadlines-check.ps1','service-journal-check.cjs','service-containment-check.ps1','admin-session-check.cjs','installer-check.ps1 -Velopack','nsis-cutover.cjs','acceptance.cjs','npm audit --audit-level=moderate'])assert.ok(ci.includes(required),required);
+  assert.doesNotMatch(ci,/continue-on-error|npm run dist -- --publish/);
+  assert.match(release,/workflow_dispatch:/);assert.doesNotMatch(release,/push:|gh release create|upload-artifact|contents: write/);
+  assert.match(release,/release-gate\.cjs/);assert.match(release,/environment: tune-production-signing/);
+  const r=spawnSync(process.execPath,[path.join(root,'scripts/velopack-release/prepare.cjs')],{encoding:'utf8'});
+  assert.notEqual(r.status,0);assert.match(r.stderr,/Usage:/);
+  const blocked=spawnSync(process.execPath,[path.join(root,'scripts/velopack-poc/blocked-release.cjs')],{encoding:'utf8'});
+  assert.notEqual(blocked.status,0);assert.match(blocked.stderr,/Publication held/);
+});
+
+test('metadata refresh reauthorizes only exact prior signed bytes, no package rebuild', async t=>{
+  const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+  const {renew,requireRefreshRunner}=require('../scripts/velopack-release/refresh-metadata.cjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tune-refresh-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const bytes=Buffer.from('inert full fixture'); const a={...asset,Size:bytes.length,SHA256:crypto.createHash('sha256').update(bytes).digest('hex')};
+  fs.writeFileSync(path.join(dir,a.FileName),bytes);
+  const stale=signProductionAsset(a,priv,pub,now-8*86400000);
+  assert.equal(verifyManifest(stale,pub,'1.4.2',now,PRODUCTION_CHANNEL),null);
+  const renewed=await renew({prior:stale,publicKey:pub,privateKey:priv,packageDir:dir,now});
+  assert.ok(verifyManifest(renewed,pub,'1.4.2',now,PRODUCTION_CHANNEL));
+  assert.equal(renewed.payload.sha256,stale.payload.sha256);assert.equal(renewed.payload.version,stale.payload.version);
+  fs.writeFileSync(path.join(dir,a.FileName),Buffer.from('tampered payload'));
+  await assert.rejects(renew({prior:stale,publicKey:pub,privateKey:priv,packageDir:dir,now}),/invalid/);
+  assert.throws(()=>requireRefreshRunner({},'win32'));
+});
+
+test('signed test fixture permits only a hosted throwaway signing mode and keeps test channel',()=>{
+  const env={CI:'true',GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows',TUNE_VELOPACK_POC:'1',TUNE_VELOPACK_SIGNED_FIXTURE:'1',TUNE_CI_SIGNER:signer,CSC_LINK:'fixture',CSC_KEY_PASSWORD:'synthetic'};
+  assert.equal(requireSignedFixture(env,'win32'),signer);
+  for(const patch of [{TUNE_VELOPACK_RELEASE_PREPARE:'1'},{TUNE_RELEASE_METADATA_KEY_FILE:'other'},{VPK_SIGN_PARAMS:'ambient'},{RUNNER_ENVIRONMENT:'self-hosted'}])assert.throws(()=>requireSignedFixture({...env,...patch},'win32'));
+  const args=packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:CHANNEL,thumbprint:signer,signedFixture:true});
+  assert.equal(args[args.indexOf('--channel')+1],CHANNEL);assert.match(args[args.indexOf('--signParams')+1],/\/sha1 A{40} \/fd SHA256/);
+  assert.throws(()=>packArguments({packageDir:'fixture',output:'fixture',version:'1.4.3',channel:PRODUCTION_CHANNEL,thumbprint:signer,signedFixture:true}));
 });

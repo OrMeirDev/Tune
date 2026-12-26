@@ -15,6 +15,20 @@ function requireProductionPreparation(env = process.env, platform = process.plat
     throw Error('approved certificate, timestamp and release metadata key required');
   return env.TUNE_CI_SIGNER.toUpperCase();
 }
+function requireSignedFixture(env = process.env, platform = process.platform) {
+  if (platform !== 'win32' || env.CI !== 'true' || env.GITHUB_ACTIONS !== 'true' ||
+      env.RUNNER_ENVIRONMENT !== 'github-hosted' || env.RUNNER_OS !== 'Windows' ||
+      env.TUNE_VELOPACK_POC !== '1' || env.TUNE_VELOPACK_SIGNED_FIXTURE !== '1' ||
+      env.TUNE_VELOPACK_RELEASE_PREPARE || env.TUNE_RELEASE_METADATA_KEY_FILE || env.TUNE_SIGN_COMMAND ||
+      Object.keys(env).some(k => /^VPK_/i.test(k) && env[k]) ||
+      !/^[a-fA-F0-9]{40}$/.test(env.TUNE_CI_SIGNER || '') || !env.CSC_LINK || !env.CSC_KEY_PASSWORD)
+    throw Error('signed fixture requires explicitly enabled disposable hosted runner');
+  return env.TUNE_CI_SIGNER.toUpperCase();
+}
+function fixtureSignParams(thumbprint) {
+  assert.match(thumbprint,/^[A-F0-9]{40}$/);
+  return '/sha1 ' + thumbprint + ' /fd SHA256';
+}
 function signParams(thumbprint) {
   assert.match(thumbprint, /^[A-F0-9]{40}$/);
   // The certificate must already be provisioned in the current runner user's store. Never
@@ -39,4 +53,4 @@ function signProductionAsset(asset, privateKey, publicKey, now = Date.now()) {
     'invalid production full asset');
   return envelope;
 }
-module.exports = { requireProductionPreparation, signParams, assertSignatureResult, signProductionAsset };
+module.exports = { requireProductionPreparation, requireSignedFixture, fixtureSignParams, signParams, assertSignatureResult, signProductionAsset };

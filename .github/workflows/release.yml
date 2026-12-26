@@ -74,7 +74,8 @@ jobs:
           New-Item -ItemType Directory -Path $dir | Out-Null
           $pfx = Join-Path $dir 'signing.pfx'
           [IO.File]::WriteAllBytes($pfx,[Convert]::FromBase64String($env:CERTIFICATE))
-          $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfx,$env:CERT_PASSWORD)
+          $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet
+          $c = [Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx,$env:CERT_PASSWORD,$flags)
           if (-not $c.HasPrivateKey -or $c.NotAfter -le (Get-Date) -or $c.Subject -eq $c.Issuer) { throw 'real production certificate required' }
           $store = New-Object Security.Cryptography.X509Certificates.X509Store('My','CurrentUser')
           try { $store.Open('ReadWrite'); $store.Add($c) } finally { $store.Close() }

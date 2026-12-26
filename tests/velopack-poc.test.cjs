@@ -207,8 +207,10 @@ test('bootstrap disables native automatic apply before main and the experimental
   assert.ok(bootstrap.indexOf('setAutoApplyOnStartup(false).run()')>=0);
   assert.ok(bootstrap.indexOf('setAutoApplyOnStartup(false).run()')<bootstrap.indexOf("require('./main.cjs')"));
   const release=fs.readFileSync(path.join(root,'.github','workflows','release.yml'),'utf8');
-  assert.ok(release.indexOf('node scripts/velopack-poc/blocked-release.cjs')<release.indexOf('select approved signing mode'));
-  assert.match(require('../package.json').scripts.dist,/blocked-release/);
+  assert.match(release,/workflow_dispatch:/);
+  assert.doesNotMatch(release,/push:|tags:|gh release create|upload-artifact|contents: write/);
+  assert.match(require('../package.json').scripts.dist,/velopack-release\/prepare/);
+  assert.match(require('../package.json').scripts.release,/blocked-release/);
 });
 
 test('canceled Electron quit never launches the updater; retry schedules only after final will-quit', async () => {

@@ -9,6 +9,8 @@ test('acceptance guard requires exact opted-in experiment branch on disposable h
     assert.throws(()=>requireAcceptanceRunner({...env,...patch},'win32'));
   }
   assert.throws(()=>requireAcceptanceRunner(env,'linux'));
+  assert.doesNotThrow(()=>requireAcceptanceRunner({...env,GITHUB_REF:'refs/heads/main',GITHUB_REPOSITORY:'OrMeirDev/Tune',GITHUB_WORKFLOW_REF:'OrMeirDev/Tune/.github/workflows/ci.yml@refs/heads/main'},'win32'));
+  assert.throws(()=>requireAcceptanceRunner({...env,GITHUB_REF:'refs/heads/main',GITHUB_REPOSITORY:'other/Tune',GITHUB_WORKFLOW_REF:'other/Tune/.github/workflows/ci.yml@refs/heads/main'},'win32'));
 });
 test('locked-current refusal requires actual nonzero updater exit, reason, retained old app/service and live lock',()=>{
   const proof={exitCode:1,log:'Unable to start the update, because one or more running processes prevented it.',installedVersion:'1.4.2',lockAlive:true,

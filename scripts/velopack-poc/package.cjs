@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { APP_ID, CHANNEL, PRODUCTION_CHANNEL } = require('../../electron/updates/manifest.cjs');
 const { productionConfig } = require('../../electron/updates/production-source.cjs');
-const { requireProductionPreparation, signParams, assertSignatureResult, signProductionAsset } = require('./production.cjs');
+const { requireProductionPreparation, requireSignedFixture, fixtureSignParams, signParams, assertSignatureResult, signProductionAsset } = require('./production.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').toUpperCase();
 function requireDisposable(env = process.env, platform = process.platform) {
@@ -42,13 +42,13 @@ function verifyServiceBundle(dir, manifest) {
     assert.equal(digest(file), manifest.files[name], 'service bytes changed after manifest: ' + name);
   }
 }
-function packArguments({ packageDir, output, version, channel = CHANNEL, thumbprint = null }) {
-  assert.ok(channel === CHANNEL && !thumbprint || channel === PRODUCTION_CHANNEL && thumbprint, 'channel/signing mismatch');
+function packArguments({ packageDir, output, version, channel = CHANNEL, thumbprint = null, signedFixture = false }) {
+  assert.ok(channel === CHANNEL && (!thumbprint && !signedFixture || thumbprint && signedFixture) || channel === PRODUCTION_CHANNEL && thumbprint && !signedFixture, 'channel/signing mismatch');
   const args = ['tool', 'run', 'vpk', 'pack', '--skip-updates', '--packId', APP_ID, '--packTitle', 'Tune',
     '--packVersion', version, '--packDir', packageDir, '--mainExe', 'Tune.exe', '--runtime', 'win-x64',
     '--channel', channel, '--aumid', APP_ID, '--icon', path.join(ROOT, 'build', 'icon.ico'),
     '--outputDir', output, '--delta', 'None', '--noPortable', '--signExclude', '(?i)(^|[\\\\/])TuneService\\.exe$'];
-  if (thumbprint) args.push('--signParams', signParams(thumbprint));
+  if (thumbprint) args.push('--signParams', signedFixture ? fixtureSignParams(thumbprint) : signParams(thumbprint));
   return args;
 }
 function configSource(config) { return "'use strict';\nmodule.exports = Object.freeze(" + JSON.stringify(config) + ");\n"; }
@@ -67,10 +67,11 @@ async function verifyPackaged(resources, manifest, config = null) {
   verifyServiceBundle(path.join(resources, 'service'), manifest);
 }
 async function main(argv = process.argv.slice(2)) {
-  if (argv.length !== 4 || argv[0] !== '--version' || !['--fixture-config','--production-config'].includes(argv[2]))
+  if (argv.length !== 4 || argv[0] !== '--version' || !['--fixture-config','--signed-fixture-config','--production-config'].includes(argv[2]))
     throw Error('usage: --version <version> --fixture-config|--production-config <runner JSON>');
   const production = argv[2] === '--production-config';
-  const thumbprint = production ? requireProductionPreparation() : (requireDisposable(), null);
+  const signedFixture = argv[2] === '--signed-fixture-config';
+  const thumbprint = production ? requireProductionPreparation() : signedFixture ? requireSignedFixture() : (requireDisposable(), null);
   const channel = production ? PRODUCTION_CHANNEL : CHANNEL;
   const source = require('../../package.json'), version = argv[1];
   if (production && (version !== source.version || !require('../../electron/updates/manifest.cjs').isNewer(version,'1.4.2'))) throw Error('production preparation requires reviewed version above published NSIS 1.4.2');
@@ -85,6 +86,14 @@ async function main(argv = process.argv.slice(2)) {
   let keyPath = null;
   if (production) { inRunnerTemp(argv[3]); inRunnerTemp(process.env.CSC_LINK); keyPath = inRunnerTemp(process.env.TUNE_RELEASE_METADATA_KEY_FILE); }
   else config.sourceDirectory = inRunnerTemp(config.sourceDirectory);
+  if (signedFixture) {
+    inRunnerTemp(process.env.CSC_LINK);
+    const raw = execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+      "$c=New-Object Security.Cryptography.X509Certificates.X509Certificate2($env:CSC_LINK,$env:CSC_KEY_PASSWORD); @{Subject=$c.Subject;Issuer=$c.Issuer;Thumbprint=$c.Thumbprint;HasPrivateKey=$c.HasPrivateKey} | ConvertTo-Json -Compress"],{encoding:'utf8'});
+    const c=JSON.parse(raw);
+    assert.equal(c.Subject,'CN=Tune CI throwaway signing');assert.equal(c.Issuer,c.Subject);
+    assert.equal(c.Thumbprint,thumbprint);assert.equal(c.HasPrivateKey,true);
+  }
   const output = path.join(ROOT, production ? 'velopack-prepared-output' : 'velopack-poc-output', version);
   assert.ok(!fs.existsSync(output), 'test output already exists; no overwrites');
   fs.mkdirSync(output, { recursive: true });
@@ -94,7 +103,7 @@ async function main(argv = process.argv.slice(2)) {
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-service.cjs')], { cwd: ROOT, stdio: 'inherit' });
   execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm run build'], { cwd: ROOT, stdio: 'inherit' });
   const manifest = require('../../electron/privilege/service-manifest.json');
-  if (production) assert.equal(manifest.signer?.toUpperCase(), thumbprint, 'service signer must match preparation signer');
+  if (production || signedFixture) assert.equal(manifest.signer?.toUpperCase(), thumbprint, 'service signer must match preparation signer');
   else assert.ok(!manifest.signer, 'POC service must not be signed with production credentials');
   verifyServiceBundle(path.join(ROOT, 'service', 'bin'), manifest);
   fs.cpSync(path.join(ROOT, 'electron'), path.join(app, 'electron'), { recursive: true });
@@ -120,7 +129,7 @@ async function main(argv = process.argv.slice(2)) {
     win32metadata: { ProductName: 'Tune', FileDescription: 'Tune', 'requested-execution-level': 'asInvoker' } });
   await verifyPackaged(path.join(packageDir, 'resources'), manifest, config);
   const release = path.join(output, 'feed');
-  execFileSync('dotnet', packArguments({ packageDir, output: release, version, channel, thumbprint }), { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('dotnet', packArguments({ packageDir, output: release, version, channel, thumbprint, signedFixture }), { cwd: ROOT, stdio: 'inherit' });
   const name = fs.readdirSync(release).find(n => n.endsWith('-full.nupkg'));
   assert.ok(name, 'full update package missing');
   const unpack = path.join(output, 'verified-package');
@@ -134,22 +143,26 @@ async function main(argv = process.argv.slice(2)) {
   const feed = JSON.parse(fs.readFileSync(path.join(release, 'releases.' + channel + '.json'), 'utf8'));
   const entry = feed.Assets.find(a => a.Type === 'Full' && a.Version === version && a.FileName === name);
   assert.ok(entry && entry.SHA256.toUpperCase() === digest(path.join(release, name)) && entry.Size === fs.statSync(path.join(release, name)).size);
-  if (production) {
+  if (production || signedFixture) {
     // Verify the actual final package and standalone installer, not a pre-packaging copy.
     for (const file of [path.join(release,setup), path.join(unpack,'lib','app','Tune.exe'),
       path.join(unpack,'lib','app','resources','service','TuneService.exe')]) {
       const quoted = "'" + file.replace(/'/g,"''") + "'";
       const raw = execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
         '$s=Get-AuthenticodeSignature -LiteralPath '+quoted+'; @{Status=[string]$s.Status;Thumbprint=$s.SignerCertificate.Thumbprint;Timestamped=($null -ne $s.TimeStamperCertificate);SelfSigned=($s.SignerCertificate.Subject -eq $s.SignerCertificate.Issuer);ExpiresUtc=[long]([DateTimeOffset]$s.SignerCertificate.NotAfter).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress'],{encoding:'utf8'});
-      assertSignatureResult(JSON.parse(raw),thumbprint);
+      const signature=JSON.parse(raw);
+      if (production) assertSignatureResult(signature,thumbprint);
+      else { assert.equal(signature.Status,'Valid');assert.equal(signature.Thumbprint,thumbprint);assert.equal(signature.SelfSigned,true); }
     }
+  }
+  if (production) {
     const envelope = signProductionAsset(entry, fs.readFileSync(keyPath), config.publicKey);
     fs.writeFileSync(path.join(release,'tune-release.json'),JSON.stringify(envelope),{flag:'wx'});
     fs.writeFileSync(path.join(output,'PREPARED-NOT-PUBLISHED.txt'),'Signed preparation only. Native recovery, real signing and owner release approval remain required.\n',{flag:'wx'});
     console.log('PASS signed local release preparation. NOT uploaded or published.');
   } else {
-    fs.writeFileSync(path.join(output, 'TEST-ONLY.txt'), 'UNSIGNED LOCAL EXPERIMENT. Disposable VM only. NOT a production release.\n');
-    console.log('PASS final package service manifest/native module and update asset hash; local unsigned POC only.');
+    fs.writeFileSync(path.join(output, 'TEST-ONLY.txt'), (signedFixture ? 'THROWAWAY-SIGNED ' : 'UNSIGNED ') + 'LOCAL EXPERIMENT. Disposable VM only. NOT a production release.\n');
+    console.log('PASS final package service manifest/native module and update asset hash; local POC only.');
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });

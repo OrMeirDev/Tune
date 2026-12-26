@@ -104,17 +104,19 @@ test('updater cache isolation preserves preexisting runner bytes, including on c
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('both published upgrades remain required before the original test artifact, no rehearsal upload', () => {
+test('both published cutovers and native update/repair remain required before the VM test artifact', () => {
   const ci = fs.readFileSync(path.join(__dirname, '../.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
   const upgrade = upgradeJob(ci);
   assert.equal(upgradeJob(ci.replace(/\n/g, '\r\n')), upgrade, 'Windows CRLF checkout must parse identically');
   assert.ok(upgrade);
-  const a = upgrade.indexOf('./scripts/ci/upgrade-check.ps1');
-  const b = upgrade.indexOf('node scripts/ci/upgrade-current-check.cjs');
-  const c = upgrade.indexOf('test installer checksum');
+  const a = upgrade.indexOf('node scripts/velopack-poc/nsis-cutover.cjs');
+  const b = upgrade.indexOf('node scripts/velopack-poc/acceptance.cjs');
+  const c = upgrade.indexOf('uses: actions/upload-artifact@v4');
   assert.ok(a >= 0 && b > a && c > b);
+  assert.match(upgrade, /gh release download v1\.3\.1 .*--dir old/);
   assert.match(upgrade, /gh release download v1\.4\.2 .*--dir old-current/);
   assert.doesNotMatch(upgrade, /continue-on-error/);
-  assert.doesNotMatch(upgrade, /path:\s*\|[\s\S]*update-rehearsal/);
+  assert.match(upgrade,/Tune-1\.4\.3-UNSIGNED-VM-TEST-ONLY-Setup\.exe/);
+  assert.doesNotMatch(upgrade, /path:\s*\|[\s\S]*(update-rehearsal|fixture-key\.pem|tune-release\.json)/);
   assert.ok(REQUIRED.includes('upgrade from the published 1.3.1 (disposable runner)'));
 });

@@ -10,7 +10,11 @@ const BRANCH='refs/heads/experiment/velopack-qa-integrated-20261226';
 const OLD='1.4.2',NEXT='1.4.3',ROOT=path.resolve(__dirname,'../..');
 function requireAcceptanceRunner(env=process.env,platform=process.platform){
   requireDisposable(env,platform);
-  if(env.GITHUB_REF!==BRANCH||env.GITHUB_EVENT_NAME!=='push') throw Error('only exact opted-in experimental branch push may run this acceptance');
+  const experiment=env.GITHUB_REF===BRANCH&&env.GITHUB_EVENT_NAME==='push';
+  const ordinary=env.GITHUB_REPOSITORY==='OrMeirDev/Tune'&&
+    /^OrMeirDev\/Tune\/\.github\/workflows\/ci\.yml@refs\/(heads\/main|heads\/claude\/[^\s]+|pull\/\d+\/merge)$/.test(env.GITHUB_WORKFLOW_REF||'')&&
+    ['push','pull_request','workflow_dispatch'].includes(env.GITHUB_EVENT_NAME);
+  if(!experiment&&!ordinary)throw Error('only exact opted-in experiment or ordinary repository CI may run this acceptance');
 }
 function assertLockedRefusal(p){
   assert.ok(Number.isInteger(p.exitCode)&&p.exitCode!==0,'native updater must exit nonzero');
@@ -291,4 +295,4 @@ async function main(){
   }
 }
 if(require.main===module)main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-module.exports={requireAcceptanceRunner,assertLockedRefusal};
+module.exports={requireAcceptanceRunner,assertLockedRefusal,serviceSnapshot,serviceAbsent,Native,openStub,closeApp,button,go,dpapi,assertProfile};
