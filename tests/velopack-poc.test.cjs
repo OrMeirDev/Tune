@@ -10,7 +10,7 @@ const { APP_ID, CHANNEL, FORMAT, message, verifyManifest, matchesAsset, matchesP
 const { createUpdater } = require('../electron/updates/controller.cjs');
 const { createInstalledUpdater } = require('../electron/updates/installed.cjs');
 const { signAsset } = require('../scripts/velopack-poc/fixture.cjs');
-const { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments } = require('../scripts/velopack-poc/package.cjs');
+const { pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments } = require('../scripts/velopack-poc/package.cjs');
 const NOW = Date.now();
 const keys = crypto.generateKeyPairSync('ed25519');
 const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' });
@@ -255,7 +255,7 @@ test('real ASAR packaging verification reads native paths and rejects mismatched
     for(const [relative,value] of [
       ['electron/bootstrap.cjs','inert'],['electron/main.cjs','inert'],
       ['electron/updates/poc-config.cjs',configSource(config)],['electron/privilege/service-manifest.json',JSON.stringify(manifest)],
-      ['dist/index.html','inert'],['package.json','{}'],['node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node','inert'],
+      ['dist/index.html','inert'],['package.json','{}'],['node_modules/velopack/LICENSE',fs.readFileSync(path.join(__dirname,'../build/Velopack-LICENSE.txt'),'utf8').replace(/\r\n/g,'\n')],['node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node','inert'],
     ]) {
       const file=path.join(stage,...relative.split('/'));
       fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,value);
@@ -263,8 +263,33 @@ test('real ASAR packaging verification reads native paths and rejects mismatched
     await asar.createPackageWithOptions(stage,path.join(resources,'app.asar'),{unpack:'**/*.node'});
     await verifyPackaged(resources,manifest,config);
     await assert.rejects(verifyPackaged(resources,manifest,{mode:'other'}),/staged update configuration changed/);
+    const extraNative=path.join(resources,'app.asar.unpacked','node_modules','velopack','lib','native','foreign.node');
+    fs.writeFileSync(extraNative,'inert');
+    await assert.rejects(verifyPackaged(resources,manifest),/only Windows x64 native SDK/);
+    fs.unlinkSync(extraNative);
     await assert.rejects(verifyPackaged(resources,{...manifest,version:'wrong'}));
     fs.writeFileSync(path.join(service,'TuneService.exe'),'tampered');
     await assert.rejects(verifyPackaged(resources,manifest),/service bytes changed/);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
+});
+
+
+test('staged Windows x64 SDK pruning preserves installed pinned dependency and rejects unknown files',()=>{
+  const root=temp(),source=path.resolve(__dirname,'../node_modules/velopack'),stage=path.join(root,'node_modules','velopack');
+  const sourceNative=path.join(source,'lib','native'),stagedNative=path.join(stage,'lib','native');
+  try {
+    const before=fs.readdirSync(sourceNative).sort();
+    fs.cpSync(source,stage,{recursive:true});
+    const retained=fs.readFileSync(path.join(sourceNative,'velopack_nodeffi_win_x64_msvc.node'));
+    pruneStagedNative(root);
+    assert.deepEqual(fs.readdirSync(stagedNative),['velopack_nodeffi_win_x64_msvc.node']);
+    assert.deepEqual(fs.readFileSync(path.join(stagedNative,'velopack_nodeffi_win_x64_msvc.node')),retained);
+    assert.ok(fs.existsSync(path.join(stage,'package.json'))&&fs.existsSync(path.join(stage,'README.md')));
+    assert.equal(fs.readFileSync(path.join(stage,'LICENSE'),'utf8'),fs.readFileSync(path.join(__dirname,'../build/Velopack-LICENSE.txt'),'utf8').replace(/\r\n/g,'\n'));
+    assert.ok(!fs.existsSync(path.join(source,'LICENSE')));
+    assert.deepEqual(fs.readdirSync(sourceNative).sort(),before);
+    assert.throws(()=>pruneStagedNative(root),/unexpected pinned SDK native contents/);
+    fs.writeFileSync(path.join(stagedNative,'unexpected.node'),'inert');
+    assert.throws(()=>pruneStagedNative(root),/unexpected pinned SDK native contents/);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

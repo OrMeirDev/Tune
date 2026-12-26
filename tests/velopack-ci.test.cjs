@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'), assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const { requireAcceptanceRunner, assertLockedRefusal }=require('../scripts/velopack-poc/acceptance.cjs');
+const { moveInterruptedCurrent, requireAcceptanceRunner, assertLockedRefusal }=require('../scripts/velopack-poc/acceptance.cjs');
 const BRANCH='refs/heads/experiment/velopack-qa-integrated-20261226';
 const env={CI:'true',GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows',TUNE_VELOPACK_POC:'1',GITHUB_REF:BRANCH,GITHUB_EVENT_NAME:'push'};
 test('acceptance guard requires exact opted-in experiment branch on disposable hosted Windows',()=>{
@@ -51,4 +51,26 @@ test('DPAPI probe uses same installed profile, graceful quit, and independent pr
   assert.match(helper,/app\.quit\(\);/);
   assert.doesNotMatch(helper,/app\.exit\(0\)/);
   assert.match(acceptance,/dpapi\('write',marker\);\s+assert\.ok\(fs\.existsSync\(path\.join\(profile,'Local State'\)\),[^\n]+\);\s+dpapi\('read',marker\);/);
+});
+
+test('repair fixture waits for every exact installation process and a transient share lock, never moves early',async()=>{
+  let time=0,attempts=0,calls=0;
+  const states=[[{id:1,name:'Tune.exe'},{id:2,name:'Update.exe'}],[{id:3,name:'Tune.exe'}],[],[]];
+  const inst={root:path.join('fixture','installed')};
+  await moveInterruptedCurrent(inst,'backup',{processes:()=>states[calls++],now:()=>time,pause:async n=>{time+=n;},rename:(from,to)=>{
+    assert.ok(calls>=3);assert.equal(from,path.join(inst.root,'current'));assert.equal(to,'backup');
+    attempts++;if(attempts===1)throw Object.assign(Error('locked'),{code:'EPERM'});
+  }});
+  assert.equal(attempts,2);assert.equal(calls,4);
+});
+
+test('repair fixture fails closed on persistent lock, live process or unexpected filesystem error',async()=>{
+  let time=0,attempts=0;const inst={root:'fixture'};
+  const base={now:()=>time,pause:async n=>{time+=n;},timeout:1500};
+  await assert.rejects(moveInterruptedCurrent(inst,'backup',{...base,processes:()=>[{id:55,name:'Tune.exe'}],rename:()=>{attempts++;}}),/Tune.exe#55/);
+  assert.equal(attempts,0);time=0;
+  await assert.rejects(moveInterruptedCurrent(inst,'backup',{...base,processes:()=>[],rename:()=>{attempts++;throw Object.assign(Error('locked'),{code:'EPERM'});}}),/EPERM/);
+  assert.equal(attempts,3);time=0;
+  await assert.rejects(moveInterruptedCurrent(inst,'backup',{...base,processes:()=>[],rename:()=>{throw Object.assign(Error('missing'),{code:'ENOENT'});}}),/missing/);
+  assert.equal(time,0);
 });

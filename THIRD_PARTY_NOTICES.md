@@ -14,3 +14,5 @@ These are the unmodified files from the official LibreHardwareMonitor 0.9.6 rele
 Not bundled, downloaded during setup from the official release and checked (SHA-256 and signature): the PawnIO driver installer (https://github.com/namazso/PawnIO.Setup).
 
 The CPU-temperature reading follows LibreHardwareMonitor.
+
+The Windows desktop updater bundles Velopack 1.2.161 (MIT). Its complete license is included in `app.asar/node_modules/velopack/LICENSE`, from [the pinned upstream source](https://github.com/velopack/velopack/blob/92d6a1c91716729d449034df5c50307dcce39493/LICENSE). Only the Windows x64 native SDK is included in the Windows x64 package.

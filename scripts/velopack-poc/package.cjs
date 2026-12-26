@@ -10,6 +10,28 @@ const { APP_ID, CHANNEL, PRODUCTION_CHANNEL } = require('../../electron/updates/
 const { productionConfig } = require('../../electron/updates/production-source.cjs');
 const { requireProductionPreparation, requireSignedFixture, fixtureSignParams, signParams, assertSignatureResult, signProductionAsset } = require('./production.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
+const NATIVE_PATH = ['node_modules','velopack','lib','native'];
+const LICENSE_PATH = ['node_modules','velopack','LICENSE'];
+const sdkLicense = () => fs.readFileSync(path.join(ROOT,'build','Velopack-LICENSE.txt'),'utf8').replace(/\r\n/g,'\n');
+const WIN_NATIVE = 'velopack_nodeffi_win_x64_msvc.node';
+const OTHER_NATIVE = ['velopack_nodeffi_linux_arm64_gnu.node','velopack_nodeffi_linux_x64_gnu.node','velopack_nodeffi_osx.node','velopack_nodeffi_win_arm64_msvc.node','velopack_nodeffi_win_x86_msvc.node'];
+function verifyNativeFolder(dir) {
+  assert.deepEqual(fs.readdirSync(dir).sort(), [WIN_NATIVE], 'only Windows x64 native SDK may ship');
+  const stat=fs.lstatSync(path.join(dir,WIN_NATIVE));
+  assert.ok(stat.isFile()&&!stat.isSymbolicLink(),'native SDK must be a regular file');
+}
+function pruneStagedNative(app) {
+  const dir=path.join(app,...NATIVE_PATH);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [WIN_NATIVE,...OTHER_NATIVE].sort(), 'unexpected pinned SDK native contents');
+  for(const name of OTHER_NATIVE) {
+    const file=path.join(dir,name),stat=fs.lstatSync(file);
+    assert.ok(stat.isFile()&&!stat.isSymbolicLink(),'foreign SDK must be a regular file');
+    fs.unlinkSync(file);
+  }
+  verifyNativeFolder(dir);
+  // The pinned npm tarball omits its MIT license; ship the exact upstream notice.
+  fs.writeFileSync(path.join(app,...LICENSE_PATH),sdkLicense(),{flag:'wx'});
+}
 const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').toUpperCase();
 function requireDisposable(env = process.env, platform = process.platform) {
   if (platform !== 'win32' || env.CI !== 'true' || env.GITHUB_ACTIONS !== 'true' ||
@@ -63,7 +85,10 @@ async function verifyPackaged(resources, manifest, config = null) {
   assert.deepEqual(bad, [], 'only application assets may be packed');
   assert.deepEqual(JSON.parse(asar.extractFile(archive, path.join('electron','privilege','service-manifest.json')).toString()), manifest);
   if (config) assert.equal(asar.extractFile(archive,path.join('electron','updates','poc-config.cjs')).toString(),configSource(config),'staged update configuration changed');
-  assert.ok(fs.existsSync(path.join(resources, 'app.asar.unpacked', 'node_modules', 'velopack', 'lib', 'native', 'velopack_nodeffi_win_x64_msvc.node')), 'native SDK must be unpacked');
+  const nativePrefix='/'+NATIVE_PATH.join('/')+'/';
+  assert.deepEqual(files.filter(f=>f.startsWith(nativePrefix)),[nativePrefix+WIN_NATIVE],'ASAR contains only Windows x64 native SDK');
+  verifyNativeFolder(path.join(resources,'app.asar.unpacked',...NATIVE_PATH));
+  assert.equal(asar.extractFile(archive,path.join(...LICENSE_PATH)).toString(),sdkLicense(),'exact Velopack license must ship');
   verifyServiceBundle(path.join(resources, 'service'), manifest);
 }
 async function main(argv = process.argv.slice(2)) {
@@ -121,6 +146,10 @@ async function main(argv = process.argv.slice(2)) {
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     fs.cpSync(dependency, dst, { recursive: true, errorOnExist: true, force: false });
   }
+  // Windows x64 signing must never receive unused ELF, Mach-O or other-architecture SDK modules.
+  // Prune the staged copy only, not the npm install or dependency lock. Package metadata/README
+  // and the project third-party notices are retained. Fail closed on unexpected SDK layout.
+  pruneStagedNative(app);
   const { packager } = await import('@electron/packager');
   const [packageDir] = await packager({ dir: app, name: 'Tune', platform: 'win32', arch: 'x64',
     electronVersion: source.devDependencies.electron, appVersion: version, out: path.join(output, 'unpacked'),
@@ -146,7 +175,8 @@ async function main(argv = process.argv.slice(2)) {
   if (production || signedFixture) {
     // Verify the actual final package and standalone installer, not a pre-packaging copy.
     for (const file of [path.join(release,setup), path.join(unpack,'lib','app','Tune.exe'),
-      path.join(unpack,'lib','app','resources','service','TuneService.exe')]) {
+      path.join(unpack,'lib','app','resources','service','TuneService.exe'),
+      path.join(unpack,'lib','app','resources','app.asar.unpacked',...NATIVE_PATH,WIN_NATIVE)]) {
       const quoted = "'" + file.replace(/'/g,"''") + "'";
       const raw = execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
         '$s=Get-AuthenticodeSignature -LiteralPath '+quoted+'; @{Status=[string]$s.Status;Thumbprint=$s.SignerCertificate.Thumbprint;Timestamped=($null -ne $s.TimeStamperCertificate);SelfSigned=($s.SignerCertificate.Subject -eq $s.SignerCertificate.Issuer);ExpiresUtc=[long]([DateTimeOffset]$s.SignerCertificate.NotAfter).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress'],{encoding:'utf8'});
@@ -166,4 +196,4 @@ async function main(argv = process.argv.slice(2)) {
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };
+module.exports = { pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };

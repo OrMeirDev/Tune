@@ -39,6 +39,30 @@ function Native(exe,args,options={}){
   child.on('error',e=>{child.fixtureError=e;});
   return child;
 }
+// Unlike installedPids (main renderer only), include EVERY process whose executable lives
+// under this test installation, including Chromium subprocesses, stub and native Update.exe.
+function fixtureProcesses(root){
+  const prefix=path.resolve(root)+path.sep;
+  const result=JSON.parse(runExe('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+    "$ErrorActionPreference='Stop'; $p="+ps(prefix)+'; $rows=@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($p,[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { @{id=[int]$_.ProcessId;name=$_.Name} }); ConvertTo-Json -InputObject $rows -Compress'],25000));
+  assert.ok(Array.isArray(result)&&result.every(v=>Number.isInteger(v.id)&&typeof v.name==='string'),'fixture process snapshot');
+  return result;
+}
+async function moveInterruptedCurrent(inst,interrupted,{processes=fixtureProcesses,rename=fs.renameSync,pause=wait,now=Date.now,timeout=60000}={}){
+  const current=path.join(inst.root,'current'),deadline=now()+timeout;
+  let remaining=[],lastCode='none';
+  do {
+    remaining=await processes(inst.root);
+    if(!remaining.length){
+      try{rename(current,interrupted);return;}catch(e){
+        if(!['EPERM','EACCES','EBUSY'].includes(e.code))throw e;
+        lastCode=e.code;
+      }
+    }
+    await pause(500);
+  }while(now()<deadline);
+  throw Error('fixture current move blocked: '+lastCode+'; remaining fixture processes: '+remaining.map(v=>v.name+'#'+v.id).join(',')+'; no process was terminated');
+}
 async function openStub(inst){
   const port=await freePort();
   const child=Native(inst.stub,['--remote-debugging-port='+port]);
@@ -252,7 +276,7 @@ async function main(){
     // or automatic rollback. No custom service/privileged recovery code is introduced.
     await closeApp(app,inst);app=null;
     const interrupted=path.join(fixtureDir,'interrupted-current-backup');
-    fs.renameSync(path.join(instRoot,'current'),interrupted);
+    await moveInterruptedCurrent(inst,interrupted);
     assert.ok(!fs.existsSync(inst.exe)&&fs.existsSync(path.join(interrupted,'Tune.exe')));
     assert.deepEqual(serviceSnapshot(),targetService);
     const repair=Native(nextSetupPath,['--silent','--installto',instRoot]);
@@ -295,4 +319,4 @@ async function main(){
   }
 }
 if(require.main===module)main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-module.exports={requireAcceptanceRunner,assertLockedRefusal,serviceSnapshot,serviceAbsent,Native,openStub,closeApp,button,go,dpapi,assertProfile};
+module.exports={moveInterruptedCurrent,requireAcceptanceRunner,assertLockedRefusal,serviceSnapshot,serviceAbsent,Native,openStub,closeApp,button,go,dpapi,assertProfile};
