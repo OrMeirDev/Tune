@@ -2,7 +2,7 @@
 const { APP_ID, verifyManifest, matchesAsset, matchesPending, isNewer } = require('./manifest.cjs');
 // Main-owned state: renderer IPC supplies no asset, version, hash, path or URL. A check only
 // offers a signed full release. Download/apply are separate deliberate actions; no startup apply.
-function createUpdater({ managerFactory, readManifest, verifyDownloaded, publicKey, currentVersion, send, quit, canApply = () => true, now = Date.now }) {
+function createUpdater({ managerFactory, readManifest, verifyDownloaded, publicKey, currentVersion, send, applyAfterQuit, canApply = () => true, now = Date.now }) {
   let manager = null, offer = null, busy = false, ready = false;
   const emit = status => { try { send(status); } catch { /* a closed window is not a new state */ } };
   const fail = () => { offer = null; ready = false; emit({ state: 'error' }); };
@@ -61,9 +61,9 @@ function createUpdater({ managerFactory, readManifest, verifyDownloaded, publicK
       if (!matchesAsset(offer.info.TargetFullRelease, p) || !matchesPending(m.getUpdatePendingRestart(), p) ||
           !(await verifyDownloaded(p))) throw new Error('ready update no longer authentic');
       if (!canApply()) return false;
+      const applied = await applyAfterQuit(() => m.waitExitThenApplyUpdate(offer.info, false, true));
+      if (!applied) return false;
       ready = false;
-      m.waitExitThenApplyUpdate(offer.info, false, true);
-      quit();
       return true;
     } catch { fail(); return false; } finally { busy = false; }
   }

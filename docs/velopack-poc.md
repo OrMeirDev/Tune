@@ -27,7 +27,7 @@ The existing production GitHub feed, NSIS release, and user installation are unt
 - Explicit check, download, progress, ready, defer and restart are distinct;
   the original renderer visuals and both languages are intact. Application update
   cannot begin during a machine-changing IPC request, nor can a change begin
-  while apply is preparing/quitting. No silent install on exit.
+  while apply is preparing/quitting. No silent install on exit. Native apply scheduling is deferred until Electron's final will-quit event; canceled beforeunload/quit leaves the old app and ready update, with no native force-exit timer.
 - App ID/AUMID remains `com.tune.optimizer`, product name Tune, profile
   `%APPDATA%\Tune` and service contract/manifest unchanged, no data copy.
   The .NET/PowerShell service is built by the existing script, never re-signed
@@ -40,11 +40,16 @@ The existing production GitHub feed, NSIS release, and user installation are unt
 ## Disposable Windows acceptance to authorize separately
 
 Use a fresh GitHub-hosted disposable Windows VM only; never the owner's PC.
-A dedicated opt-in POC workflow must use read-only repository permissions,
-no production secrets, no release/publish step or production artifact upload.
-The legacy NSIS CI jobs remain intact but intentionally fail the blocked dist
-command on this experiment. Do not merely ignore those failures or claim green.
-A proper production gate migration is separate work after the experiment.
+The dedicated `.github/workflows/velopack-poc.yml` is configured to run only on
+a push to the exact `experiment/velopack-stable-poc-20261226` branch, once
+separately authorized. It uses read-only repository permissions, no production
+secrets, no release/publish step or production artifact upload. The acceptance
+job reports its own real automated results and fails on any missing check.
+A distinct production-readiness job runs afterward and intentionally fails
+until post-backup transactional rollback and a signed production update chain
+are independently proven. The legacy NSIS CI jobs remain intact but intentionally
+fail the blocked dist command if a PR is opened. Do not ignore genuine failures
+or claim production readiness. No workflow was dispatched from this local work.
 
 On the runner, restore the pinned local .NET tool (`dotnet tool restore`),
 run `npm ci`, `npm test`, `npm run build`, and the unchanged
@@ -73,9 +78,13 @@ package bytes. Test mutated package and expired/incorrect signer/version
 negative controls: no apply or OS mutation. Re-create an authentic fixture
 and explicitly restart; verify higher installed binary, actual relaunch, same
 settings/history/DPAPI, same running service bytes/version until explicitly
-updated, then compare final service manifest/running contract. Test a locked
-current folder to reproduce Windows updater failure/rollback: old app must
-remain runnable, data and service unchanged. Test same service contract
+updated, then compare final service manifest/running contract. The automated harness holds a real file handle in current from outside the
+package, calls the native Update.exe in silent mode to force locked-current
+refusal, requires the exact native error and nonzero exit, the old app's
+automatic relaunch, retained lock and unchanged service. It then releases
+the fixture lock and uses the actual normal renderer updater for cancellation
+and successful apply. This is pre-replacement refusal, not transactional
+post-backup rollback. The latter remains a separate production gate. Test same service contract
 (no needless update). Review accessibility, English/Hebrew, uninstall only
 after explicit removal of the service, and no retained fixture files/keys
 outside the runner. No real driver installation or hardware actions.
@@ -89,7 +98,16 @@ outside the runner. No real driver installation or hardware actions.
 - A real Velopack two-version Windows installer, elevation, update/relaunch,
   rollback on lock/cancel, service manifest in a final Windows .nupkg,
   native DLL unpack, DPAPI and RTL must pass on that actual disposable Windows
-  runner. Linux synthetic native SDK check/download and unit tests do not
+  runner. The pinned stable 1.2.161 source
+  (https://github.com/velopack/velopack/blob/1.2.161/src/bins/src/commands/apply_windows_impl.rs)
+  explicitly retries the initial current-directory backup rename and refuses
+  a locked old directory; if the subsequent staged-to-current rename fails it
+  reports a possibly broken state, and the rollback code is commented out.
+  Do not claim native transactional rollback. A possible supported recovery
+  is an independently verified signed prior installer repair/reinstall with the
+  profile outside the install root and explicit service handling; it is not
+  proven by this experiment and must be rehearsed separately before production.
+  Linux synthetic native SDK check/download and unit tests do not
   prove those Windows behaviors.
 - Velopack's one-click Setup replaces the NSIS wizard: no equivalent localized
   install-location wizard is demonstrated. Installer language/accessibility
@@ -100,7 +118,13 @@ outside the runner. No real driver installation or hardware actions.
 - Sole existing NSIS user permits an approved one-time transition, not silent
   migration: close old app, preserve/backup Tune profile, orderly remove old
   service/app via explicit UI, install new signed Velopack release, confirm
-  existing data and new service. No real migration has been performed.
+  existing data and new service. The old NSIS uninstaller calls
+  `--uninstall-service` against the same machine-wide TuneService; uninstalling
+  it after installing/enabling Velopack could remove the new service. A separate
+  disposable published NSIS 1.4.2→Velopack cutover rehearsal is mandatory:
+  verify profile backup, old uninstall first, new install/explicit service opt-in,
+  no stale old shortcuts or uninstall entry, correct data/service and rollback.
+  No real migration has been performed.
 - Production requires a signed installer/update chain, pinned public release
   verification key and trusted HTTPS source, separately designed release/auth
   policy and key rotation/revocation, independent signed package verification

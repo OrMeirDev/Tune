@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./poc-config.cjs');
 const { createUpdater } = require('./controller.cjs');
+const { createQuitCoordinator } = require('./quit.cjs');
 const { CHANNEL, verifyPackageFile } = require('./manifest.cjs');
 function createInstalledUpdater({ app, send, canApply, execPath = process.execPath, platform = process.platform }) {
   // The POC is deliberately not a production transport. Only an explicit staged, local
@@ -25,7 +26,7 @@ function createInstalledUpdater({ app, send, canApply, execPath = process.execPa
       return JSON.parse(await fs.promises.readFile(file, 'utf8'));
     },
     verifyDownloaded: p => verifyPackageFile(packagesDir, p),
-    publicKey: config.publicKey, currentVersion: () => app.getVersion(), send, canApply, quit: () => app.quit(),
+    publicKey: config.publicKey, currentVersion: () => app.getVersion(), send, canApply, applyAfterQuit: createQuitCoordinator(app),
   });
 }
 module.exports = { createInstalledUpdater };

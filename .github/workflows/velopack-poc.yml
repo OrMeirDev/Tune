@@ -1,0 +1,72 @@
+# Dedicated disposable experiment. No release credentials, no installer upload, no production
+# branch, tag, PR or manual dispatch. A normal push of this exact branch requires owner approval.
+name: Velopack disposable POC
+
+on:
+  push:
+    branches:
+      - experiment/velopack-stable-poc-20261226
+
+permissions:
+  contents: read
+
+concurrency:
+  group: velopack-disposable-poc
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/experiment/velopack-stable-poc-20261226'
+    runs-on: windows-latest
+    timeout-minutes: 50
+    env:
+      TUNE_VELOPACK_POC: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: npm ci --no-fund --no-audit
+      - run: npm audit --audit-level=moderate
+      - run: npm test
+      - run: npm run build
+      - run: npm run e2e:licensing
+      - run: npm run e2e:smoke
+      - run: npm run e2e:ui-polish
+      - run: dotnet tool restore
+      - name: Build two local unsigned installers and verify final packages
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'tune-velopack-fixture'
+          node scripts/velopack-poc/fixture.cjs init $fixture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run dist:velopack-poc -- --version 1.4.2 --fixture-config "$fixture/config.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run dist:velopack-poc -- --version 1.4.3 --fixture-config "$fixture/config.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Actual setup, signed local update, negative controls, service and cleanup
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'tune-velopack-fixture'
+          node scripts/velopack-poc/acceptance.cjs $fixture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # Separate so actual automated acceptance has its own honest result. Stable native upstream
+  # can refuse a locked old directory, but lacks proven post-backup replacement rollback.
+  production-readiness:
+    needs: acceptance
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Block production until transactional rollback and signed feed are independently proven
+        run: |
+          echo "Production readiness blocked: post-backup transactional rollback and signed production update chain are not verified."
+          exit 1

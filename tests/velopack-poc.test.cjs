@@ -36,7 +36,7 @@ function makeMock(options = {}) {
     ...options.manager };
   const updater = createUpdater({ managerFactory: () => manager, readManifest: async () => envelope, publicKey,
     currentVersion: () => '1.4.2', verifyDownloaded: async () => authenticated, canApply: () => allowed,
-    send: s => statuses.push(s), quit: () => { quits++; }, now: () => NOW, ...options.deps });
+    send: s => statuses.push(s), applyAfterQuit: async apply => { apply(); quits++; return true; }, now: () => NOW, ...options.deps });
   return { updater, asset, manager, statuses, setManifest: e => { envelope = e; }, setPending: p => { pending = p; },
     setValid: v => { authenticated = v; }, setAllowed: v => { allowed = v; }, counts: () => ({ downloads, applies, quits, checks }) };
 }
@@ -140,7 +140,7 @@ test('actual stable native SDK FileSource downloads a signed synthetic package; 
       checkForUpdatesAsync:()=>native.checkForUpdatesAsync(),downloadUpdateAsync:(...args)=>native.downloadUpdateAsync(...args),
       getUpdatePendingRestart:()=>native.getUpdatePendingRestart(),waitExitThenApplyUpdate:()=>{applied++;throw Error('native apply is forbidden in this test');}};
     const updater=createUpdater({managerFactory:()=>manager,readManifest:async()=>envelope,publicKey,currentVersion:()=> '1.4.2',now:()=>NOW,
-      verifyDownloaded:p=>verifyPackageFile(pkg,p),send:s=>statuses.push(s),quit:()=>{throw Error('quit forbidden');}});
+      verifyDownloaded:p=>verifyPackageFile(pkg,p),send:s=>statuses.push(s),applyAfterQuit:()=>{throw Error('quit forbidden');}});
     await updater.check(); assert.equal(statuses.at(-1).state,'available');
     assert.equal(fs.existsSync(path.join(pkg,asset.FileName)),false);
     assert.equal(await updater.download(),true); assert.equal(statuses.at(-1).state,'ready');
@@ -229,4 +229,33 @@ test('bootstrap disables native automatic apply before main and the experimental
   const release=fs.readFileSync(path.join(root,'.github','workflows','release.yml'),'utf8');
   assert.ok(release.indexOf('node scripts/velopack-poc/blocked-release.cjs')<release.indexOf('select approved signing mode'));
   assert.match(require('../package.json').scripts.dist,/blocked-release/);
+});
+
+test('canceled Electron quit never launches the updater; retry schedules only after final will-quit', async () => {
+  const { EventEmitter } = require('node:events');
+  const { createQuitCoordinator } = require('../electron/updates/quit.cjs');
+  const app = new EventEmitter();
+  let applies=0, exits=0;
+  app.quit=()=>{}; // a renderer beforeunload prevents will-quit
+  app.exit=()=>{exits++;};
+  const afterQuit=createQuitCoordinator(app,{timeoutMs:10});
+  assert.equal(await afterQuit(()=>{applies++;}),false);
+  assert.equal(applies,0); assert.equal(exits,0); assert.equal(app.listenerCount('will-quit'),0);
+  app.quit=()=>app.emit('will-quit',{defaultPrevented:true,preventDefault(){}});
+  assert.equal(await afterQuit(()=>{applies++;}),false);
+  assert.equal(applies,0); assert.equal(exits,0);
+  let held=false;
+  app.quit=()=>app.emit('will-quit',{defaultPrevented:false,preventDefault(){held=true;}});
+  assert.equal(await afterQuit(()=>{assert.equal(held,true);applies++;}),true);
+  assert.equal(applies,1); assert.equal(exits,1); assert.equal(app.listenerCount('will-quit'),0);
+});
+
+test('canceled quit keeps update ready and releases the IPC lock; native apply is never called until final quit', async () => {
+  let allowQuit=false;
+  const f=makeMock({deps:{applyAfterQuit:async apply=>{if(!allowQuit)return false;apply();return true;}}});
+  await f.updater.check(); await f.updater.download();
+  assert.equal(await f.updater.install(),false); assert.equal(f.counts().applies,0);
+  assert.equal(f.statuses.at(-1).state,'ready');
+  allowQuit=true;
+  assert.equal(await f.updater.install(),true); assert.equal(f.counts().applies,1);
 });
