@@ -3,9 +3,12 @@
 // An adapter must authenticate the raw body before returning a normalized event.
 const crypto = require('node:crypto');
 const { canonical } = require('./certificate.cjs');
+const { createLimiter } = require('./rate-limit.cjs');
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const CHECKOUT = /^chk_[0-9a-f]{24}$/;
 const CURRENCY = /^[A-Z]{3}$/;
+const DAY = 86_400_000;
+const bounded = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
 const hash = (data) => crypto.createHash('sha256').update(canonical(data)).digest('hex');
 const valid = (s, re) => typeof s === 'string' && re.test(s);
 const money = (amount, currency) => Number.isSafeInteger(amount) && amount > 0 && valid(currency, CURRENCY);
@@ -34,33 +37,50 @@ function normalize(value) {
 function createBilling({ configuration, store, now, ownerOf, newId, issueOrder, refundUnit, deliverUnit, event }) {
   const disabled = () => ({ result: 'not_found' });
   if (!configuration) return { checkout: disabled, checkoutStatus: disabled, billingWebhook: disabled };
-  const { adapter, catalogue } = configuration;
+  const { adapter, catalogue, intentTtlMs, maxPendingPerOwner, creationLimit } = configuration;
   if (!adapter || !valid(adapter.id, ID) || typeof adapter.verify !== 'function' || !Array.isArray(catalogue) || !catalogue.length) {
     throw new Error('Invalid billing configuration');
   }
+  // Only fixed integer-millisecond test periods are supported; calendar billing needs an adapter policy.
+  if (!bounded(intentTtlMs, 1000, DAY) || !bounded(maxPendingPerOwner, 1, 20)
+      || !creationLimit || !bounded(creationLimit.max, 1, 100)
+      || !bounded(creationLimit.windowMs, 1000, DAY)) throw new Error('Invalid billing intent limits');
+  const limiter = createLimiter({ ...creationLimit, now });
   const offers = new Map();
   for (const offer of catalogue) {
-    if (!offer || !store.getPlan(offer.planId) || offers.has(offer.planId) || !money(offer.amountMinor, offer.currency)) {
+    if (!offer || !store.getPlan(offer.planId) || offers.has(offer.planId) || !money(offer.amountMinor, offer.currency) || !bounded(offer.periodMs, 1000, 366 * DAY)) {
       throw new Error('Invalid billing offer');
     }
-    offers.set(offer.planId, { amountMinor: offer.amountMinor, currency: offer.currency });
+    offers.set(offer.planId, { amountMinor: offer.amountMinor, currency: offer.currency, periodMs: offer.periodMs });
   }
   const provider = adapter.id;
+  const stateAt = (c, at) => c.state === 'pending' && at >= c.expiresAt ? 'expired' : c.state;
+  const receipt = (c, at) => ({ result: 'ok', checkoutId: c.id, planId: c.planId, amountMinor: c.amountMinor,
+    currency: c.currency, periodMs: c.periodMs, expiresAt: c.expiresAt, state: stateAt(c, at) });
   function checkout(input) {
     const at = now();
     const owner = ownerOf(input && input.ownerToken, at);
     if (!owner) return { result: 'owner_unverified' };
-    const offer = offers.get(input.planId);
-    if (!offer || !valid(input.idempotencyKey, /^[A-Za-z0-9_-]{16,80}$/)) return { result: 'invalid_request' };
+    if (!valid(input.idempotencyKey, /^[A-Za-z0-9_-]{16,80}$/)) return { result: 'invalid_request' };
     return store.transaction(() => {
       const prior = store.getCheckoutByRequest(provider, owner.id, input.idempotencyKey);
       if (prior) {
         if (prior.planId !== input.planId) return { result: 'idempotency_conflict' };
-        return { result: 'ok', checkoutId: prior.id, planId: prior.planId, amountMinor: prior.amountMinor, currency: prior.currency, replayed: true };
+        return { ...receipt(prior, at), replayed: true };
       }
-      const c = { id: newId('chk'), ownerId: owner.id, requestKey: input.idempotencyKey, planId: input.planId, provider, ...offer, createdAt: at };
+      const offer = offers.get(input.planId);
+      if (!offer) return { result: 'invalid_request' };
+      const pending = store.pendingCheckoutStats(provider, owner.id, at);
+      if (pending.count >= maxPendingPerOwner) return { result: 'rate_limited', retryAfterSeconds: Math.ceil((pending.earliest - at) / 1000) };
+      // Retried checkout keys do not consume new-intent quota. The persistent pending count above
+      // applies across processes; the existing in-memory creation limiter is PoC-only.
+      if (limiter.blocked(owner.id)) return { result: 'rate_limited', retryAfterSeconds: Math.ceil(limiter.retryAfterMs(owner.id) / 1000) };
+      const expiresAt = at + intentTtlMs;
+      if (!Number.isSafeInteger(expiresAt)) return { result: 'invalid_request' };
+      const c = { id: newId('chk'), ownerId: owner.id, requestKey: input.idempotencyKey, planId: input.planId, provider, ...offer, createdAt: at, expiresAt, state: 'pending' };
       store.insertCheckout(c);
-      return { result: 'ok', checkoutId: c.id, planId: c.planId, ...offer };
+      limiter.hit(owner.id);
+      return receipt(c, at);
     });
   }
 
@@ -73,7 +93,7 @@ function createBilling({ configuration, store, now, ownerOf, newId, issueOrder, 
     return store.transaction(() => {
       const c = store.getCheckout(input.checkoutId);
       if (!c || c.ownerId !== owner.id || c.provider !== provider) return { result: 'not_found' };
-      const out = { result: 'ok', checkoutId: c.id, state: c.state, paidThrough: c.paidThrough };
+      const out = { result: 'ok', checkoutId: c.id, state: stateAt(c, at), expiresAt: c.expiresAt, paidThrough: c.paidThrough };
       if (!c.unitId || c.state === 'revoked' || at >= c.paidThrough) return out;
       const code = store.getCodeByUnit(c.unitId);
       const license = store.getLicenseByCode(code.id);
@@ -104,9 +124,11 @@ function createBilling({ configuration, store, now, ownerOf, newId, issueOrder, 
         if (prior && (prior.checkoutId !== c.id || prior.fingerprint !== fingerprint)) return { result: 'idempotency_conflict' };
         if (!prior) {
           if (e.amountMinor !== c.amountMinor || e.currency !== c.currency || e.periodStart > at
-              || e.periodEnd <= at || e.periodStart < c.createdAt) return { result: 'billing_conflict' };
+              || e.periodEnd <= at || e.periodStart < c.createdAt || e.periodEnd - e.periodStart !== c.periodMs) return { result: 'billing_conflict' };
           if (c.state !== 'pending' && c.state !== 'active') return { result: 'billing_conflict' };
           if (c.state === 'pending') {
+            // Reject an unbound late settlement even if its claimed period started before expiry.
+            if (at >= c.expiresAt || e.periodStart >= c.expiresAt) return { result: 'billing_conflict' };
             const owner = store.getOwner(c.ownerId);
             const issued = issueOrder({ channel: 'direct', planId: c.planId, quantity: 1,
               purchaserEmail: owner.email, paymentId: 'billing:' + hash({ provider, paymentId: e.paymentId }), at }, ctx);

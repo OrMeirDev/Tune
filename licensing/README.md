@@ -179,17 +179,29 @@ constructed with an adapter and a validated catalogue. The fixture in
 `tests/synthetic-billing.cjs` is not a live payment protocol or an environment option.
 
 - `POST /v1/billing/checkout`: verified owner token, plan ID and client-generated idempotency
-  key. Creates a checkout intent with a price/currency snapshot from an injected catalogue, not
-  the browser. Retries return the same intent for the same owner. No checkout URL or payment is
-  returned or made.
+  key. Creates a checkout intent with price/currency/fixed-period snapshots from an injected
+  catalogue, not the browser. Explicit `intentTtlMs` (1 second–24 hours),
+  `maxPendingPerOwner` (1–20), and `creationLimit` (1–100 new intents per bounded
+  window) are required test configuration, not commercial values. The database transaction caps
+  simultaneous unexpired pending intents across processes; creation rate limiting uses the
+  existing process-local limiter. Retries return the same intent, including its original
+  expiration and expired state, without consuming creation quota. A new key is required for a
+  replacement. No checkout URL or payment is returned or made.
 - `POST /v1/billing/webhook`: adapter verifies the original raw body and headers and translates
   a trusted, authoritative provider event to the normalized contract in `billing.cjs`. Only
   confirmed paid events create or extend a license; checkout creation itself has no entitlement.
-  The checkout, owner, amount, currency, subscription, payment and period must match. Each
+  The synthetic checkout, owner, amount, currency, subscription, payment and period must match. The
+  period duration must exactly equal the original offer snapshot (`periodMs`, integer 1 second
+  to 366 days). Timestamps are integer Unix milliseconds; initial start cannot precede intent
+  creation even by one millisecond, and confirmation must arrive strictly before unpaid intent
+  expiry. No rounding, tolerance, timestamp inference, or acceptance of calendar-month billing
+  is implicit. The fixed interval is a fixture contract, not a recommendation for real subscriptions.
+  Each
   event/payment is persisted once in the same SQLite transaction as the entitlement change.
   Contradictory identifiers, overlapping periods, and out-of-order events are rejected.
 - `POST /v1/billing/status`: only the authenticated checkout owner sees its paid-through date,
-  temporary encrypted delivery code or resulting license ID. Raw codes are never returned in a
+  temporary encrypted delivery code or resulting license ID. `expiresAt` is always the original
+  checkout intent expiry, while `paidThrough` is the actual paid entitlement expiry. Raw codes are never returned in a
   webhook response and the existing delivery-box expiration remains in force.
 - The first paid event issues one direct-purchase unit through the existing issuance routine.
   Renewal updates that same unit's paid-through date and the existing license expiry, including
@@ -211,7 +223,18 @@ configured existing certificate TTL, seven days by default). No revocation-is-in
 Before production or customer sales: choose a provider and plan catalogue (pricing, currency,
 taxes, billing intervals, renewal and refund terms), confirm legal/commercial decisions:
 `docs/roadmap/decisions-he.md`; write an authoritative provider adapter and hosted-checkout
-creation/reconciliation flow; choose real verified email delivery; provide persistent and
+creation/reconciliation flow that persists a **provider-created checkout/session ID** bound
+server-side to the verified owner, expected provider customer, approved provider product/price
+and plan. A valid provider signature alone, or client-supplied event metadata, cannot establish
+this binding. Validate the authoritative provider payment/session/subscription object against
+that binding (including settlement, amount, currency, interval and status). Never infer
+customer identity or plan from a client checkout ID. Do not truncate or fabricate timestamps
+to make them pass this synthetic contract: negotiate the provider's actual second-resolution,
+calendar interval and late-webhook semantics explicitly. A payment that settles before
+expiration but arrives later currently receives a conflict, not an entitlement; the production
+adapter needs a reconciliation path for genuine late payments (or refund/support handling)
+rather than ignoring them. Implement durable shared creation/verification rate limits and
+retention/cleanup for expired pending intents without losing idempotency; choose real verified email delivery; provide persistent and
 backed-up database, operational monitoring, abuse controls, support recovery beyond expired
 delivery boxes, production keys, TLS and signing/updater arrangements. Validate payment retries
 and reordering (including after outages), checkout creation time/expiry and provider clock

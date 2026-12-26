@@ -4,14 +4,17 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { start } = require('../server.cjs');
 const { verify } = require('../certificate.cjs');
+const { createService } = require('../service.cjs');
 const { openStore } = require('../store.cjs');
 const { syntheticBilling } = require('./synthetic-billing.cjs');
 const { setup, pc, DAY, clock, idemKey } = require('./helpers.cjs');
 
-async function fixture(t, enabled = true) {
+const INTENT_TTL = 60_000;
+const offer = { planId: 'tune-pro', amountMinor: 1234, currency: 'USD', periodMs: DAY };
+async function fixture(t, enabled = true, config = {}) {
   const adapter = syntheticBilling(crypto.randomBytes(32));
   const now = clock();
-  const env = setup(t, { now, ...(enabled ? { billing: { adapter, catalogue: [{ planId: 'tune-pro', amountMinor: 1234, currency: 'USD' }] } } : {}) });
+  const env = setup(t, { now, ...(enabled ? { billing: { adapter, catalogue: [offer], intentTtlMs: INTENT_TTL, maxPendingPerOwner: 2, creationLimit: { max: 3, windowMs: 120_000 }, ...config } } : {}) });
   const logs = [];
   const srv = await start({ service: env.service, adminToken: env.keys.adminToken, log: l => logs.push(l) });
   env.defer(() => srv.close());
@@ -47,7 +50,7 @@ test('owner checkout, raw signature, idempotent initial payment, isolation, enti
   assert.equal((await f.call('/v1/billing/checkout', { ownerToken: f.alice, planId: 'unknown' })).status, 400);
   const key = idemKey();
   const { checkoutId } = await f.makeCheckout(f.alice, key);
-  assert.deepEqual(await f.makeCheckout(f.alice, key), { result: 'ok', checkoutId, planId: 'tune-pro', amountMinor: 1234, currency: 'USD', replayed: true });
+  assert.deepEqual(await f.makeCheckout(f.alice, key), { result: 'ok', checkoutId, planId: 'tune-pro', amountMinor: 1234, currency: 'USD', periodMs: DAY, expiresAt: f.now() + INTENT_TTL, state: 'pending', replayed: true });
   assert.equal(f.env.count('billing_checkouts'), 1);
   assert.equal((await f.status(checkoutId, f.bob)).status, 404);
   assert.equal((await f.status(checkoutId)).body.state, 'pending');
@@ -55,6 +58,9 @@ test('owner checkout, raw signature, idempotent initial payment, isolation, enti
   assert.equal((await f.webhook(e, f.now(), true)).status, 401);
   assert.equal((await f.webhook(e, f.now() - 300001)).status, 401);
   assert.equal((await f.webhook({ ...e, amountMinor: 1 })).status, 409);
+  assert.equal((await f.webhook({ ...e, currency: 'EUR' })).status, 409);
+  assert.equal((await f.webhook({ ...e, periodEnd: e.periodEnd + 1 })).status, 409);
+  assert.equal((await f.webhook({ ...e, periodEnd: Number.MAX_SAFE_INTEGER })).status, 409);
   assert.equal(f.env.count('orders'), 0);
   const race = await Promise.all(Array.from({ length: 8 }, () => f.webhook(e)));
   assert.ok(race.every(x => x.status === 200 && !('code' in x.body)));
@@ -80,6 +86,8 @@ test('owner checkout, raw signature, idempotent initial payment, isolation, enti
   f.now.advance(DAY);
   assert.equal(f.env.store.getLicense(license.licenseId).expiresAt, f.now());
   const renewal = f.paid(checkoutId, { eventId: 'event4', paymentId: 'pay2' });
+  assert.equal((await f.webhook({ ...renewal, periodEnd: renewal.periodEnd + 1 })).status, 409);
+  assert.equal(f.env.store.getLicense(license.licenseId).expiresAt, e.periodEnd);
   assert.equal((await f.webhook(renewal)).status, 200);
   assert.equal(f.env.store.getLicense(license.licenseId).expiresAt, renewal.periodEnd);
   assert.equal(f.env.count('licenses'), 1);
@@ -150,5 +158,54 @@ test('atomic webhook ledger rollback leaves no new order or code when audit pers
   assert.equal(f.env.store.getCheckout(checkoutId).state, 'pending');
   db.exec('DROP TRIGGER test_ledger_failure');
   assert.equal((await f.webhook(e)).status, 200);
+  assert.equal(f.env.count('orders'), 1);
+});
+
+test('pending cap across service instances, expiry, and creation rate limit preserve checkout key identity', async t => {
+  const f = await fixture(t);
+  const key = idemKey();
+  const a = await f.makeCheckout(f.alice, key);
+  const b = await f.makeCheckout();
+  assert.equal(b.result, 'ok');
+  assert.equal((await f.makeCheckout()).result, 'rate_limited');
+  assert.equal((await f.makeCheckout(f.alice, key)).checkoutId, a.checkoutId);
+  const secondStore = openStore(f.env.file);
+  t.after(() => secondStore.close());
+  const second = createService({ store: secondStore, keys: f.env.keys, now: f.now,
+    billing: { adapter: f.adapter, catalogue: [offer], intentTtlMs: INTENT_TTL, maxPendingPerOwner: 2, creationLimit: { max: 3, windowMs: 120_000 } } });
+  assert.equal(second.checkout({ ownerToken: f.alice, planId: offer.planId, idempotencyKey: idemKey() }).result, 'rate_limited');
+  const late = f.paid(a.checkoutId);
+  f.now.advance(INTENT_TTL);
+  assert.equal((await f.status(a.checkoutId)).body.state, 'expired');
+  assert.equal((await f.makeCheckout(f.alice, key)).state, 'expired');
+  assert.equal((await f.webhook(late)).status, 409);
+  assert.equal(f.env.count('orders'), 0);
+  assert.equal((await f.makeCheckout()).result, 'ok');
+  assert.equal((await f.makeCheckout()).result, 'rate_limited');
+  assert.equal(f.env.count('billing_checkouts'), 3);
+  f.now.advance(INTENT_TTL);
+  assert.equal((await f.makeCheckout()).result, 'ok');
+});
+
+test('offer amount and fixed period stay immutable across catalogue changes; timestamps must be exact ms', async t => {
+  const f = await fixture(t);
+  f.now.advance(123);
+  const key = idemKey();
+  const a = await f.makeCheckout(f.alice, key);
+  const secondStore = openStore(f.env.file);
+  t.after(() => secondStore.close());
+  const second = createService({ store: secondStore, keys: f.env.keys, now: f.now,
+    billing: { adapter: f.adapter, catalogue: [{ ...offer, amountMinor: 999, periodMs: 2 * DAY }], intentTtlMs: INTENT_TTL * 2, maxPendingPerOwner: 2, creationLimit: { max: 3, windowMs: 120_000 } } });
+  assert.deepEqual(second.checkout({ ownerToken: f.alice, planId: offer.planId, idempotencyKey: key }), { ...a, replayed: true });
+  const e = f.paid(a.checkoutId);
+  const send = value => {
+    const body = Buffer.from(JSON.stringify(value));
+    return second.billingWebhook(body, { headers: f.adapter.headers(body, f.now()) });
+  };
+  const coarse = Math.floor(e.periodStart / 1000) * 1000;
+  assert.equal(send({ ...e, periodStart: coarse, periodEnd: coarse + DAY }).result, 'billing_conflict');
+  assert.equal(send({ ...e, amountMinor: 999, periodEnd: e.periodStart + 2 * DAY }).result, 'billing_conflict');
+  assert.equal(send(e).result, 'ok');
+  assert.equal(f.env.store.getCheckout(a.checkoutId).paidThrough, e.periodEnd);
   assert.equal(f.env.count('orders'), 1);
 });

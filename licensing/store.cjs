@@ -167,6 +167,8 @@ CREATE TABLE billing_checkouts (
   plan_id TEXT NOT NULL REFERENCES plans(id),
   amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
   currency TEXT NOT NULL,
+  period_ms INTEGER NOT NULL CHECK (period_ms BETWEEN 1000 AND 31622400000),
+  expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
   provider TEXT NOT NULL,
   subscription_id TEXT,
   unit_id TEXT UNIQUE REFERENCES order_units(id),
@@ -176,6 +178,7 @@ CREATE TABLE billing_checkouts (
   UNIQUE(provider, subscription_id),
   UNIQUE(provider, owner_id, request_key)
 );
+CREATE INDEX billing_pending_by_owner ON billing_checkouts (provider, owner_id, expires_at) WHERE state = 'pending';
 CREATE TABLE billing_payments (
   provider TEXT NOT NULL,
   payment_id TEXT NOT NULL,
@@ -327,8 +330,9 @@ function openStore(file, { busyTimeoutMs = 5000 } = {}) {
       k.key, k.ownerId, k.requestHash, k.licenseId, k.deviceId, k.createdAt),
 
     insertCheckout: (c) => run(`INSERT INTO billing_checkouts
-      (id, owner_id, request_key, plan_id, amount_minor, currency, provider, state, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, c.id, c.ownerId, c.requestKey, c.planId, c.amountMinor, c.currency, c.provider, c.createdAt),
+      (id, owner_id, request_key, plan_id, amount_minor, currency, period_ms, expires_at, provider, state, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, c.id, c.ownerId, c.requestKey, c.planId, c.amountMinor, c.currency, c.periodMs, c.expiresAt, c.provider, c.createdAt),
+    pendingCheckoutStats: (provider, ownerId, at) => one("SELECT COUNT(*) AS count, MIN(expires_at) AS earliest FROM billing_checkouts WHERE provider = ? AND owner_id = ? AND state = 'pending' AND expires_at > ?", provider, ownerId, at),
     getCheckoutByRequest: (provider, ownerId, key) => one('SELECT * FROM billing_checkouts WHERE provider = ? AND owner_id = ? AND request_key = ?', provider, ownerId, key),
     getCheckout: (id) => one('SELECT * FROM billing_checkouts WHERE id = ?', id),
     getCheckoutByUnit: (id) => one('SELECT * FROM billing_checkouts WHERE unit_id = ?', id),
