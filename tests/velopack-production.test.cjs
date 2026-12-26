@@ -74,6 +74,7 @@ test('ordinary CI retains native security and old cutover gates; dist cannot pub
   const root=path.join(__dirname,'..'), ci=fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'), release=fs.readFileSync(path.join(root,'.github/workflows/release.yml'),'utf8');
   for(const required of ['--signed-fixture-config','packaged-check.cjs --velopack','dpapi-users-check.ps1','service-deadlines-check.ps1','service-journal-check.cjs','service-containment-check.ps1','admin-session-check.cjs','installer-check.ps1 -Velopack','nsis-cutover.cjs','acceptance.cjs','npm audit --audit-level=moderate'])assert.ok(ci.includes(required),required);
   assert.doesNotMatch(ci,/continue-on-error|npm run dist -- --publish/);
+  assert.match(ci,/branches: \[main, 'claude\/\*\*', 'experiment\/velopack-qa-integrated-20261226'\]/);
   assert.match(release,/workflow_dispatch:/);assert.doesNotMatch(release,/push:|gh release create|upload-artifact|contents: write/);
   assert.match(release,/release-gate\.cjs/);assert.match(release,/environment: tune-production-signing/);
   const r=spawnSync(process.execPath,[path.join(root,'scripts/velopack-release/prepare.cjs')],{encoding:'utf8'});

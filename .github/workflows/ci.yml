@@ -14,7 +14,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'claude/**']
+    branches: [main, 'claude/**', 'experiment/velopack-qa-integrated-20261226']
   pull_request:
   workflow_dispatch:
 

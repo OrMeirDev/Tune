@@ -37,7 +37,7 @@ async function cutover(fixture,old,targetSetup){
   fs.cpSync(profile,backup,{recursive:true,errorOnExist:true,force:false});assert.deepEqual(profileHashes(backup),expected);
   const un=Native(oldUninstall,['/S']);await until('old NSIS uninstall exits',()=>un.exitCode!==null,180);assert.equal(un.exitCode,0);
   await until('old NSIS app and service removed before new Setup',()=>!fs.existsSync(oldExe)&&!fs.existsSync(oldUninstall)&&serviceAbsent(),120);
-  const remnants=runExe('powershell.exe',['-NoProfile','-Command',"$un=@(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -eq 'Tune'}); $links=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')) | Where-Object {Test-Path -LiteralPath (Join-Path $_ 'Tune.lnk')}; if($un.Count -eq 0 -and @($links).Count -eq 0){'absent'}else{'present'}"]).trim();
+  const remnants=runExe('powershell.exe',['-NoProfile','-Command',"$un=@(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -match '^Tune(?:\\s|$)'}); $links=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')) | Where-Object {Test-Path -LiteralPath (Join-Path $_ 'Tune.lnk')}; if($un.Count -eq 0 -and @($links).Count -eq 0){'absent'}else{'present'}"]).trim();
   assert.equal(remnants,'absent','old uninstall entry and shortcuts removed before new Setup');
   // If an old uninstall deleted the profile, restore only the checked synthetic backup from this runner.
   if(!fs.existsSync(profile))fs.cpSync(backup,profile,{recursive:true,errorOnExist:true,force:false});
@@ -50,7 +50,10 @@ async function cutover(fixture,old,targetSetup){
     assert.ok((await app.evalJS('window.tune.getHistory()')).some(h=>h.id===id));
     const licensing=await app.evalJS('window.tune.licenseStatus()');assert.equal(licensing.data.storage,'dpapi');
     // Skip the old-user welcome if shown, then use the actual Settings consent.
-    if(await app.evalJS("!!document.querySelector('[data-onboarding-skip]')"))await app.evalJS("document.querySelector('[data-onboarding-skip]').click()");
+    if(await app.evalJS("!!document.querySelector('[data-onboarding-skip]')")){
+      await app.evalJS("document.querySelector('[data-onboarding-skip]').click()");
+      await until('old-profile onboarding skip completes',()=>app.evalJS("!document.querySelector('[data-onboarding-skip]')"));
+    }
     await go(app,'settings');await button(app,'.setting button.btn-primary','התקן');
     const current=await until('new service explicitly opted in',()=>serviceSnapshot(),180);
     const status=await app.evalJS('window.tune.serviceStatus()');assert.equal(status.current,true);assert.equal(status.needsUpdate,false);
