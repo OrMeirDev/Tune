@@ -1,0 +1,117 @@
+# Velopack migration experiment — not production
+
+Base: the reviewed TUNE #11 source. This local branch replaces the vulnerable
+electron-builder and electron-updater dependency trees with stable Velopack 1.2.161,
+Electron Packager 20.3.1, ASAR 4.3.4 and the already-resolved extract-zip 1.0.5.
+Electron 44.13.3 is unchanged. No dependency overrides were added; the existing
+@electron/get pin is unchanged. The complete npm audit is still required at the
+same moderate threshold. The regular distribution command and Release workflow
+are **intentionally blocked**, including if someone accidentally tags this branch.
+The existing production GitHub feed, NSIS release, and user installation are untouched.
+
+## What the experiment implements
+
+- The official native Velopack JS SDK runs before Electron initialization;
+  auto-apply on startup is disabled. No install/update/uninstall hook performs
+  service registration, elevation, UI, driver or other machine work.
+- Main-owned update state uses the existing guarded renderer IPC, no window-supplied
+  payload/path/hash. Signed Ed25519 metadata binds a stable newer version,
+  appId, experiment channel, exact full package filename, SHA256, size and
+  issuance/expiry; no downgrade or delta is accepted. The native pending package
+  API returns empty SHA fields, so actual local bytes are independently verified
+  after download, after restart/check and immediately before explicit apply.
+  Bad/expired/missing signatures, mismatch or tampered bytes refuse application.
+  A signed current-version manifest plus no native offer means up to date;
+  a missing higher signed release does not. The local fixture key cannot
+  authorize a production channel; there is no compiled-in live feed/key.
+- Explicit check, download, progress, ready, defer and restart are distinct;
+  the original renderer visuals and both languages are intact. Application update
+  cannot begin during a machine-changing IPC request, nor can a change begin
+  while apply is preparing/quitting. No silent install on exit.
+- App ID/AUMID remains `com.tune.optimizer`, product name Tune, profile
+  `%APPDATA%\Tune` and service contract/manifest unchanged, no data copy.
+  The .NET/PowerShell service is built by the existing script, never re-signed
+  after its manifest. Packager stages only the app/renderer/runtime dependencies;
+  unpacks native SDK; VPK packs the separate `tune-poc` channel. The script
+  verifies service bytes and ASAR/native module in the final extracted .nupkg,
+  verifies feed hash/size, and forbids signing credentials/ambient VPK options.
+  The POC is unsigned, local, and refuses self-hosted/real machines.
+
+## Disposable Windows acceptance to authorize separately
+
+Use a fresh GitHub-hosted disposable Windows VM only; never the owner's PC.
+A dedicated opt-in POC workflow must use read-only repository permissions,
+no production secrets, no release/publish step or production artifact upload.
+The legacy NSIS CI jobs remain intact but intentionally fail the blocked dist
+command on this experiment. Do not merely ignore those failures or claim green.
+A proper production gate migration is separate work after the experiment.
+
+On the runner, restore the pinned local .NET tool (`dotnet tool restore`),
+run `npm ci`, `npm test`, `npm run build`, and the unchanged
+`npm audit --audit-level=moderate`. Use `TUNE_VELOPACK_POC=1` only there:
+
+```powershell
+$env:TUNE_VELOPACK_POC='1'
+$fixture=Join-Path $env:RUNNER_TEMP 'tune-velopack-fixture'
+node scripts/velopack-poc/fixture.cjs init $fixture
+npm run dist:velopack-poc -- --version 1.4.2 --fixture-config "$fixture/config.json"
+npm run dist:velopack-poc -- --version 1.4.3 --fixture-config "$fixture/config.json"
+node scripts/velopack-poc/fixture.cjs sign $fixture 'velopack-poc-output/1.4.3/feed' 1.4.3
+```
+
+The fixture key is ephemeral, outside source/app, and not uploaded; the
+fixture feed is a runner-local FileSource. Test the unsigned 1.4.2 Setup only
+in that isolated VM (this is a synthetic Velopack baseline, not the real
+published NSIS 1.4.2). Start the installed app through its actual shortcut,
+seed synthetic settings and history using ordinary UI/IPC, enroll/remove a
+test licence and verify DPAPI, explicitly opt into the service from Settings
+where appropriate. Confirm correct profile path, RTL, accessibility and all
+pages before continuing. Check the local signed update, decline/defer before
+download, close/restart stays on old app; download, close/restart stays old
+until explicit restart; recheck ready against the signed manifest and actual
+package bytes. Test mutated package and expired/incorrect signer/version
+negative controls: no apply or OS mutation. Re-create an authentic fixture
+and explicitly restart; verify higher installed binary, actual relaunch, same
+settings/history/DPAPI, same running service bytes/version until explicitly
+updated, then compare final service manifest/running contract. Test a locked
+current folder to reproduce Windows updater failure/rollback: old app must
+remain runnable, data and service unchanged. Test same service contract
+(no needless update). Review accessibility, English/Hebrew, uninstall only
+after explicit removal of the service, and no retained fixture files/keys
+outside the runner. No real driver installation or hardware actions.
+
+## Boundaries and remaining release blockers
+
+- A Linux-hosted Electron Packager cross-build actually produced Windows x64 Tune.exe,
+  with the real TUNE ASAR/bootstrap entry and unpacked Windows native SDK; the
+  extra service resource in that cross-build was an inert synthetic fixture and
+  its bytes were preserved. This is not a real service or a VPK installer.
+- A real Velopack two-version Windows installer, elevation, update/relaunch,
+  rollback on lock/cancel, service manifest in a final Windows .nupkg,
+  native DLL unpack, DPAPI and RTL must pass on that actual disposable Windows
+  runner. Linux synthetic native SDK check/download and unit tests do not
+  prove those Windows behaviors.
+- Velopack's one-click Setup replaces the NSIS wizard: no equivalent localized
+  install-location wizard is demonstrated. Installer language/accessibility
+  still requires acceptance. First run uses the app's existing explicit
+  Settings installation action; the service is not installed silently.
+  Uninstalling without removing the service first can leave it registered;
+  a production user-facing uninstall flow must address this before release.
+- Sole existing NSIS user permits an approved one-time transition, not silent
+  migration: close old app, preserve/backup Tune profile, orderly remove old
+  service/app via explicit UI, install new signed Velopack release, confirm
+  existing data and new service. No real migration has been performed.
+- Production requires a signed installer/update chain, pinned public release
+  verification key and trusted HTTPS source, separately designed release/auth
+  policy and key rotation/revocation, independent signed package verification
+  and true Windows signer/rollback acceptance. This POC's local test key/feed
+  cannot ship. Avoid downgrades; roll forward with a new signed version or use
+  an explicitly authorized recovery installer. Local same-user tampering
+  between final file check and native apply is not claimed to be protected
+  against an attacker already controlling the account; production signature
+  and update-executable trust are required.
+- Official references: https://docs.velopack.io/getting-started/javascript ,
+  https://docs.velopack.io/integrating/overview ,
+  https://docs.velopack.io/reference/cli/content/vpk-windows ,
+  https://docs.velopack.io/packaging/signing ,
+  https://docs.velopack.io/packaging/installer .

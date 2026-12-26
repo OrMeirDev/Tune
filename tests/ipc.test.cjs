@@ -187,7 +187,9 @@ test('every bridge call has a guarded channel, and main registers channels only 
   for (const [name, ch] of Object.entries(w.channels)) assert.ok(Array.isArray(ch.args) && typeof ch.run === 'function', name);
   const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.cjs'), 'utf8');
   assert.equal((main.match(/ipcMain\.(handle|on|once)\(/g) || []).length, 1, 'one registration loop');
-  assert.match(main, /ipcMain\.handle\(name, \(event, \.\.\.args\) => dispatch\(channel, event, args, trusted\)\)/);
+  assert.match(main, /ipcMain\.handle\(name, \(event, \.\.\.args\) => interlock\.handle\(name, channel, event, args, trusted\)\)/);
+  const interlock = fs.readFileSync(path.join(__dirname, '..', 'electron', 'updates', 'interlock.cjs'), 'utf8');
+  assert.match(interlock, /dispatch\(channel, event, args, trusted\)/, 'interlock uses the original guarded dispatch');
   assert.match(main, /sandbox: true/);
   assert.match(main, /setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/);
   assert.match(main, /will-navigate/);
