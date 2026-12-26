@@ -13,6 +13,33 @@ const hash=f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex
 function profileHashes(dir){
   return Object.fromEntries(['settings.json','history.json','license.bin','Local State'].map(n=>[n,hash(path.join(dir,n))]));
 }
+const readHistory=dir=>JSON.parse(fs.readFileSync(path.join(dir,'history.json'),'utf8'));
+function assertNonHistoryBytes(actual,expected){
+  for(const name of ['settings.json','license.bin','Local State'])assert.equal(actual[name],expected[name],name+' changed during old NSIS phase');
+}
+// Exact published tag behavior: v1.3.1 electron/main.cjs:16,172 and v1.4.2:24,232
+// prepend one service action after successful installer CLI. v1.4.2 adds a UUID;
+// v1.3.1 does not. The fixture has far fewer than the legacy 500-entry cap.
+function assertLegacyHistory(before,after,version,phase,started,ended){
+  assert.ok(Array.isArray(before)&&Array.isArray(after)&&before.length<500&&['1.3.1','1.4.2'].includes(version)&&['setup','remove'].includes(phase));
+  if(phase==='setup'&&after.length===before.length){assert.deepEqual(after,before,'unchanged setup must retain every record');return;}
+  assert.equal(after.length,before.length+1,'legacy CLI must add exactly one expected history record');
+  assert.deepEqual(after.slice(1),before,'pre-existing history entries/order must remain unchanged');
+  const row=after[0],keys=version==='1.4.2'?['action','at','detail','id']:['action','at','detail'];
+  assert.ok(row&&typeof row==='object');assert.deepEqual(Object.keys(row).sort(),keys);
+  assert.equal(row.action,'service');
+  const at=Date.parse(row.at);assert.ok(Number.isFinite(at)&&new Date(at).toISOString()===row.at&&at>=started&&at<=ended,'legacy action timestamp within actual installer phase');
+  if(version==='1.4.2'){
+    assert.match(row.id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    assert.ok(!before.some(item=>item?.id===row.id),'legacy history ID must be new');
+  }
+  if(phase==='remove')assert.deepEqual(row.detail,{installed:false});
+  else {
+    assert.deepEqual(Object.keys(row.detail).sort(),['at','installed','pawnio']);
+    assert.equal(row.detail.installed,true);assert.equal(row.detail.at,'setup');
+    assert.match(row.detail.pawnio,/^(?:present|installed|reboot|failed \(\-?\d+\)|failed: [^\r\n]+)$/);
+  }
+}
 async function cutover(fixture,old,targetSetup){
   const nsis=path.join(process.env.LOCALAPPDATA,'Programs','Tune'),oldExe=path.join(nsis,'Tune.exe'),oldUninstall=path.join(nsis,'Uninstall Tune.exe');
   const profile=path.join(process.env.APPDATA,'Tune'),instRoot=path.join(fixture,'cutover-'+old.version),inst={root:instRoot,exe:path.join(instRoot,'current','Tune.exe'),stub:path.join(instRoot,'Tune.exe'),update:path.join(instRoot,'Update.exe')};
@@ -26,10 +53,12 @@ async function cutover(fixture,old,targetSetup){
   dpapi('write',marker);
   assert.ok(fs.existsSync(path.join(profile,'Local State')),'Chromium profile key persisted before old Setup');
   dpapi('read',marker);
-  let expected=profileHashes(profile);
+  let expected=profileHashes(profile),previousHistory=readHistory(profile);
   console.log('PASS pre-NSIS isolated DPAPI profile preflight '+old.version);
+  const setupStarted=Date.now();
   const oldChild=Native(installer,['/S']);
   await until('NSIS install exits',()=>oldChild.exitCode!==null,240);assert.equal(oldChild.exitCode,0);
+  const setupEnded=Date.now();
   assert.equal(installedVersion(oldExe),old.version);assert.equal(installedPids(oldExe).length,0,'old installer may not launch live updater');
   if(old.version==='1.3.1'){
     const legacy=await until('legacy registered service',()=>runExe('powershell.exe',['-NoProfile','-Command',"(Get-CimInstance Win32_Service -Filter \"Name='TuneService'\").PathName"]).trim(),120);
@@ -39,7 +68,9 @@ async function cutover(fixture,old,targetSetup){
   }
   // Old setup must not corrupt an existing protected profile. Prove its actual encrypted
   // bytes before setup, then re-read after the old setup before making the backup.
-  assert.deepEqual(profileHashes(profile),expected);
+  const afterSetup=profileHashes(profile);assertNonHistoryBytes(afterSetup,expected);
+  assertLegacyHistory(previousHistory,readHistory(profile),old.version,'setup',setupStarted,setupEnded);
+  previousHistory=readHistory(profile);expected=afterSetup;
   dpapi('read',marker);
   // Chromium may update Local State bookkeeping on a successful read; backup the exact
   // post-read bytes, and still demand identical settings/history/licence bytes.
@@ -48,19 +79,31 @@ async function cutover(fixture,old,targetSetup){
   expected=afterRead;
   const backup=path.join(fixture,'nsis-profile-backup-'+old.version);
   fs.cpSync(profile,backup,{recursive:true,errorOnExist:true,force:false});assert.deepEqual(profileHashes(backup),expected);
+  const removeStarted=Date.now();
   const un=Native(oldUninstall,['/S']);await until('old NSIS uninstall exits',()=>un.exitCode!==null,180);assert.equal(un.exitCode,0);
+  const removeEnded=Date.now();
   await until('old NSIS app and service removed before new Setup',()=>!fs.existsSync(oldExe)&&!fs.existsSync(oldUninstall)&&serviceAbsent(),120);
   const remnants=runExe('powershell.exe',['-NoProfile','-Command',"$un=@(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -match '^Tune(?:\\s|$)'}); $links=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')) | Where-Object {Test-Path -LiteralPath (Join-Path $_ 'Tune.lnk')}; if($un.Count -eq 0 -and @($links).Count -eq 0){'absent'}else{'present'}"]).trim();
   assert.equal(remnants,'absent','old uninstall entry and shortcuts removed before new Setup');
-  // If an old uninstall deleted the profile, restore only the checked synthetic backup from this runner.
-  if(!fs.existsSync(profile))fs.cpSync(backup,profile,{recursive:true,errorOnExist:true,force:false});
-  assert.deepEqual(profileHashes(profile),expected);
+  // Keep the verified backup immutable. Only a known successful removal record can change
+  // existing history; if the entire profile was removed, restore the exact verified backup.
+  assert.deepEqual(profileHashes(backup),expected,'original backup preserved after old uninstall');
+  if(!fs.existsSync(profile)){
+    fs.cpSync(backup,profile,{recursive:true,errorOnExist:true,force:false});
+    assert.deepEqual(profileHashes(profile),expected,'restored complete verified backup');
+  }else{
+    assertNonHistoryBytes(profileHashes(profile),expected);
+    assertLegacyHistory(previousHistory,readHistory(profile),old.version,'remove',removeStarted,removeEnded);
+  }
+  const preservedHistory=readHistory(profile);
   const setup=Native(targetSetup,['--silent','--installto',instRoot]);await until('Velopack Setup exits',()=>setup.exitCode!==null,240);assert.equal(setup.exitCode,0);
   assert.equal(installedVersion(inst.exe),'1.4.3');assert.ok(serviceAbsent(),'new setup does not opt in to elevated service');
   let app=await openStub(inst);
   try{
     const settings=await app.evalJS('window.tune.getSettings()');assert.equal(settings.lang,'he');assert.equal(settings.sound,false);
-    assert.ok((await app.evalJS('window.tune.getHistory()')).some(h=>h.id===id));
+    const migratedHistory=await app.evalJS('window.tune.getHistory()');
+    assert.deepEqual(migratedHistory.slice(0,preservedHistory.length),preservedHistory,'all original and legitimate legacy audit rows survived migration');
+    assert.ok(migratedHistory.some(h=>h.id===id));
     const licensing=await app.evalJS('window.tune.licenseStatus()');assert.equal(licensing.data.storage,'dpapi');
     // Skip the old-user welcome if shown, then use the actual Settings consent.
     if(await app.evalJS("!!document.querySelector('[data-onboarding-skip]')")){
@@ -78,6 +121,8 @@ async function cutover(fixture,old,targetSetup){
     const removal=Native(inst.update,['--silent','uninstall']);await until('Velopack uninstall exits',()=>removal.exitCode!==null,180);assert.equal(removal.exitCode,0);
     await until('new app removed',()=>!fs.existsSync(inst.exe)&&serviceAbsent(),120);
     dpapi('read',marker);
+    assert.deepEqual(readHistory(profile).slice(-preservedHistory.length),preservedHistory,'new service actions did not erase legacy history');
+    assert.deepEqual(profileHashes(backup),expected,'backup remained unchanged through migration');
     fs.renameSync(profile,path.join(fixture,'verified-cutover-profile-'+old.version));
     console.log('PASS published '+old.version+' manual NSIS uninstall → verified backup → Velopack explicit service and retained profile');
   }finally{if(app){try{app.close();}catch{}stopInstalled(inst.exe)}}
@@ -90,4 +135,4 @@ async function main(){
   for(const old of OLD)await cutover(fixture,old,path.join(feed,names[0]));
 }
 if(require.main===module)main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-module.exports={OLD,profileHashes};
+module.exports={OLD,profileHashes,assertLegacyHistory,assertNonHistoryBytes};

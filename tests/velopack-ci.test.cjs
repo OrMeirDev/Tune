@@ -87,7 +87,9 @@ test('legacy cutover proves protected profile before old Setup, after old Setup 
   const source=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/nsis-cutover.cjs'),'utf8');
   const write=source.indexOf("dpapi('write',marker)"),old=source.indexOf('const oldChild=Native'),backup=source.indexOf('const backup=path.join'),uninstall=source.indexOf('const un=Native'),newSetup=source.indexOf('const setup=Native');
   assert.ok(write<old&&old<backup&&backup<uninstall&&uninstall<newSetup);
-  assert.match(source.slice(old,backup),/assert\.deepEqual\(profileHashes\(profile\),expected\);\s+dpapi\('read',marker\)/);
+  assert.match(source.slice(old,backup),/assertNonHistoryBytes\(afterSetup,expected\)/);
+  assert.match(source.slice(old,backup),/assertLegacyHistory\(previousHistory,readHistory\(profile\),old.version,'setup',setupStarted,setupEnded\)/);
+  assert.match(source.slice(old,backup),/dpapi\('read',marker\)/);
   assert.match(source.slice(newSetup),/licensing.data.storage,'dpapi'/);
 });
 
@@ -109,4 +111,28 @@ test('pinned Electron runtime preflight resolves the ordinary CI missing-dist ca
   assert.throws(()=>resolveDpapiElectron({root,install}),/exact Electron runtime version/);assert.equal(calls,1);
   fs.unlinkSync(exe);
   assert.throws(()=>resolveDpapiElectron({root,install:()=>{throw Object.assign(Error('fixture'),{code:'ETIMEDOUT'});}}),/ETIMEDOUT/);
+});
+
+
+test('legacy installer activity permits only exact historical setup/removal records and retains all existing entries',()=>{
+  const {assertLegacyHistory}=require('../scripts/velopack-poc/nsis-cutover.cjs');
+  const now=Date.now(),at=new Date(now).toISOString(),id='12345678-1234-4234-8234-123456789abc';
+  const before=[{id:'older',action:'service',detail:{installed:true},at:new Date(now-1000).toISOString()},{id:'oldest',action:'restore',detail:{restore:'created'},at:new Date(now-2000).toISOString()}];
+  const removal={action:'service',detail:{installed:false},at};
+  const setup={action:'service',detail:{installed:true,pawnio:'present',at:'setup'},at};
+  for(const version of ['1.3.1','1.4.2']){
+    const row=version==='1.4.2'?{...removal,id}:removal,installed=version==='1.4.2'?{...setup,id}:setup;
+    assert.doesNotThrow(()=>assertLegacyHistory(before,before,version,'setup',now,now));
+    assert.doesNotThrow(()=>assertLegacyHistory(before,[installed,...before],version,'setup',now,now));
+    assert.doesNotThrow(()=>assertLegacyHistory(before,[row,...before],version,'remove',now,now));
+    for(const after of [before,[row,before[0]],[row,before[1],before[0]],[row,{...before[0],action:'other'},before[1]],[{...row,detail:{installed:false,extra:true}},...before],[{...row,at:new Date(now-1).toISOString()},...before],[row,row,...before]])assert.throws(()=>assertLegacyHistory(before,after,version,'remove',now,now));
+    const wrongId=version==='1.4.2'?removal:{...removal,id};assert.throws(()=>assertLegacyHistory(before,[wrongId,...before],version,'remove',now,now));
+  }
+});
+
+test('NSIS history exception cannot relax byte checks for settings, licence or DPAPI Local State',()=>{
+  const {assertNonHistoryBytes}=require('../scripts/velopack-poc/nsis-cutover.cjs');
+  const before={'settings.json':'a','history.json':'b','license.bin':'c','Local State':'d'};
+  assert.doesNotThrow(()=>assertNonHistoryBytes({...before,'history.json':'changed'},before));
+  for(const name of ['settings.json','license.bin','Local State'])assert.throws(()=>assertNonHistoryBytes({...before,[name]:'wrong'},before));
 });
