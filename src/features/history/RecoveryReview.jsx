@@ -10,32 +10,53 @@ import { api } from '../../api.js';
 import { useT } from '../../i18n.js';
 import { ageBucket, announcementKey, escapeTarget, nextItemIndex, normalizeRecoveryView } from '../../domain/recovery-review.mjs';
 
-export function RecoveryReview({ busy }) {
+export function RecoveryReview({ busy, historyRevision }) {
   const t = useT();
   const [view, setView] = useState(null); // null: not read yet (not "none")
   const [checking, setChecking] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const queuedRefresh = useRef(false);
   const active = useRef(false); // synchronous lock before React rerenders
   const headingRef = useRef(null);
   const itemRefs = useRef([]);
   const focusIntent = useRef(null); // { kind: 'heading' } | { kind: 'item', index }
 
-  const load = useCallback(async () => {
-    if (active.current) return;
-    active.current = true;
-    setChecking(true);
+  const readView = useCallback(async () => {
     try {
       if (!api?.recoveryList) throw new Error('unavailable');
       setView(normalizeRecoveryView(await api.recoveryList()));
     } catch {
       setView(normalizeRecoveryView(null));
-    } finally {
+    }
+  }, []);
+  const drainRefresh = useCallback(async () => {
+    // A History poll can finish during an active read/check. Coalesce this
+    // into one latest local listing before releasing the lock, never a
+    // second service status query.
+    do {
+      queuedRefresh.current = false;
+      await readView();
+    } while (queuedRefresh.current);
+  }, [readView]);
+  const load = useCallback(async (automatic = false) => {
+    if (active.current) {
+      if (automatic) queuedRefresh.current = true;
+      return;
+    }
+    if (automatic && typeof document !== 'undefined') {
+      const index = itemRefs.current.findIndex(el => el && el === document.activeElement);
+      if (index >= 0 && !focusIntent.current) focusIntent.current = { kind: 'item', index, automatic: true };
+    }
+    active.current = true;
+    setChecking(true);
+    try { await drainRefresh(); }
+    finally {
       active.current = false;
       setChecking(false);
     }
-  }, []);
+  }, [drainRefresh]);
 
-  useEffect(() => { load(); }, [load, busy]);
+  useEffect(() => { load(true); }, [load, busy, historyRevision]);
 
   // Return focus after a check: to the row now at that position (the same
   // record if it is still waiting, the next one if it resolved), or to the
@@ -44,6 +65,10 @@ export function RecoveryReview({ busy }) {
     if (!view || checking || !focusIntent.current) return;
     const intent = focusIntent.current;
     focusIntent.current = null;
+    // An automatic refresh must never steal focus from another control
+    // the user reached while it was loading.
+    if (intent.automatic && typeof document !== 'undefined' &&
+        document.activeElement !== document.body && !itemRefs.current.includes(document.activeElement)) return;
     if (intent.kind === 'item' && itemRefs.current[intent.index]) itemRefs.current[intent.index].focus();
     else headingRef.current?.focus();
   }, [view, checking]);
@@ -62,6 +87,7 @@ export function RecoveryReview({ busy }) {
       setAnnouncement(t('rr.annUnavailable'));
     } finally {
       focusIntent.current = index === null ? { kind: 'heading' } : { kind: 'item', index };
+      if (queuedRefresh.current) await drainRefresh();
       active.current = false;
       setChecking(false);
     }
@@ -90,7 +116,7 @@ export function RecoveryReview({ busy }) {
           <HelpCircle size={16} aria-hidden="true" /> {t('rr.title')}
         </span>
         <span className="recovery-actions">
-          <button type="button" className="btn-ghost small" onClick={load} disabled={checking}>
+          <button type="button" className="btn-ghost small" onClick={() => load()} disabled={checking}>
             <RefreshCw size={14} aria-hidden="true" /> {t('rr.refresh')}
           </button>
           <button

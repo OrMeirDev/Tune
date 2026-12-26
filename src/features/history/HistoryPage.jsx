@@ -13,6 +13,8 @@ import { RecoveryReview } from './RecoveryReview.jsx';
 export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) {
   const t = useT();
   const [items, setItems] = useState([]);
+  const [historyStatus, setHistoryStatus] = useState('loading');
+  const [historyRevision, setHistoryRevision] = useState(0);
   const [effects, setEffects] = useState(new Map());
   // Skip anything that isn't a Tune entry, so one malformed line can't take the whole page down.
   useEffect(() => {
@@ -20,8 +22,25 @@ export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) 
     const load = async () => {
       try {
         const list = await api.getHistory();
-        if (!stopped) setItems([].concat(list || []).filter(h => h && h.action && h.detail));
-      } catch {}
+        if (!stopped) {
+          if (!Array.isArray(list)) throw new Error('invalid history response');
+          const valid = list.filter(h => h && typeof h.action === 'string' && h.action &&
+            h.detail && typeof h.detail === 'object' && !Array.isArray(h.detail));
+          if (valid.length !== list.length) {
+            // Preserve readable entries from a partial response; the banner
+            // makes the incomplete result explicit and no recovery revision
+            // is emitted for this malformed response.
+            if (valid.length) setItems(valid);
+            setHistoryStatus('error');
+          } else {
+            setItems(valid);
+            setHistoryStatus('ready');
+            // getHistory may finish the existing background status recovery.
+            // Refresh the read-only local review only after that request completes.
+            setHistoryRevision(n => n + 1);
+          }
+        }
+      } catch { if (!stopped) setHistoryStatus('error'); }
       if (!stopped) timer = setTimeout(load, 5000);
     };
     load();
@@ -48,9 +67,11 @@ export function HistoryPage({ busy, onRestorePoint, onExportReport, measured }) 
         </div>
         <p className="dmeta" style={{ padding: '0 16px 12px' }}>{t('hs.reportNote')}</p>
       </section>
-      <RecoveryReview busy={busy} />
+      <RecoveryReview busy={busy} historyRevision={historyRevision} />
       <section className="panel">
-        {items.length === 0 && <div className="center-msg">{t('hs.empty')}</div>}
+        {historyStatus === 'loading' && <div className="center-msg" role="status">{t('hs.loading')}</div>}
+        {historyStatus === 'error' && <div className="center-msg" role="status">{t('hs.loadFailed')}</div>}
+        {historyStatus === 'ready' && items.length === 0 && <div className="center-msg">{t('hs.empty')}</div>}
         {items.map((h, i) => (
           <div key={h.id || i} className="drow">
             <span className="dicon"><RotateCcw size={16} /></span>

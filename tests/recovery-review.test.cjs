@@ -372,12 +372,12 @@ test('actual renderer handlers refuse duplicate checks and refresh while status 
   const resultView={ok:true,items:[{token:token(1),op:'clean',state:'unknown',ageMs:0,attempts:0}],cap:{used:1},checkBatch:16};
   const gate=new Promise(r=>{release=r;});
   globalThis.__recoveryFakeApi={recoveryList:async()=>{loadCalls++;return resultView;},recoveryReconcile:async()=>{checkCalls++;await gate;return {ok:true,outcome:'stillUnresolved',view:resultView};},recoveryReconcileAll:async()=>{checkCalls++;return {ok:true,outcome:'stillUnresolved',view:resultView};}};
-  const react="const slots=[];let i=0, effects=[];exports.reset=()=>{i=0;effects=[];};exports.effects=()=>effects;exports.useState=v=>{const k=i++;if(!(k in slots))slots[k]=v;return [slots[k],x=>{slots[k]=typeof x==='function'?x(slots[k]):x;}];};exports.useRef=v=>{const k=i++;if(!(k in slots))slots[k]={current:v};return slots[k];};exports.useCallback=f=>f;exports.useEffect=f=>effects.push(f);";
+  const react="const slots=[];let i=0, effects=[];exports.reset=()=>{i=0;effects=[];};exports.effects=()=>effects;exports.useState=v=>{const k=i++;if(!(k in slots))slots[k]=v;return [slots[k],x=>{slots[k]=typeof x==='function'?x(slots[k]):x;}];};exports.useRef=v=>{const k=i++;if(!(k in slots))slots[k]={current:v};return slots[k];};exports.useCallback=f=>f;exports.useEffect=(f,deps)=>{f.deps=deps;effects.push(f);};";
   const stubs=[[/^react$/,react],[/^react\/jsx-runtime$/,"exports.jsx=exports.jsxs=(type,props)=>({type,props});exports.Fragment='fragment';"],[/^lucide-react$/,"exports.HelpCircle=exports.RefreshCw=()=>null;"],[/i18n\.js$/,"exports.useT=()=>k=>k;"],[/api\.js$/,"exports.api=globalThis.__recoveryFakeApi;"]];
   try {
     const out=await esbuild.build({stdin:{contents:"export {RecoveryReview} from './src/features/history/RecoveryReview.jsx'; export {reset,effects} from 'react';",resolveDir:ROOT,loader:'js'},bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',logLevel:'silent',plugins:[{name:'fixture',setup(b){b.onResolve({filter:/.*/},a=>{const x=stubs.find(([r])=>r.test(a.path));return x?{path:a.path,namespace:'fixture',pluginData:x[1]}:undefined;});b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.pluginData,loader:'js'}));}}]});
     const m=new Module('recovery-review-fixture');m.paths=Module._nodeModulePaths(ROOT);m._compile(out.outputFiles[0].text,path.join(ROOT,'tests/recovery-review.test.cjs'));
-    const render=()=>{m.exports.reset();const tree=m.exports.RecoveryReview({busy:false}), nodes=[];function visit(n){if(Array.isArray(n))return n.forEach(visit);if(!n||!n.props)return;if(typeof n.type==='function')return visit(n.type(n.props));nodes.push(n);visit(n.props.children);}visit(tree);return nodes;};
+    const render=(busy=false)=>{m.exports.reset();const tree=m.exports.RecoveryReview({busy,historyRevision:1}), nodes=[];function visit(n){if(Array.isArray(n))return n.forEach(visit);if(!n||!n.props)return;if(typeof n.type==='function')return visit(n.type(n.props));nodes.push(n);visit(n.props.children);}visit(tree);return nodes;};
     render();m.exports.effects()[0]();await new Promise(r=>setImmediate(r));
     const buttons=render().filter(n=>n.type==='button').map(n=>n.props);
     const check=buttons.find(b=>b.className.includes('recovery-check'));
@@ -386,9 +386,19 @@ test('actual renderer handlers refuse duplicate checks and refresh while status 
     // Same stale render still has enabled buttons: the synchronous lock must stop both.
     check.onClick();refresh.onClick();
     assert.equal(checkCalls,1);assert.equal(loadCalls,1);
+    // Simulate two completed History refreshes while the check is active:
+    // no duplicate status call or early local list, and coalesce one list.
+    m.exports.effects()[0]();m.exports.effects()[0]();
+    assert.equal(loadCalls,1);
     release();await first;await new Promise(r=>setImmediate(r));
+    assert.equal(loadCalls,2);assert.equal(checkCalls,1);
     const latest=render().find(n=>n.type==='button'&&n.props.className.includes('recovery-check'));
     assert.equal(latest.props.disabled,false);
+    // Busy changes must still trigger local refresh before a background
+    // History status query eventually finishes.
+    render('operation');
+    const effect=m.exports.effects()[0];assert.ok(effect.deps.includes('operation'));
+    effect();await new Promise(r=>setImmediate(r));assert.equal(loadCalls,3);assert.equal(checkCalls,1);
   } finally {delete globalThis.__recoveryFakeApi;}
 });
 test('a generated token must never collide with a raw record ID or the preceding listing',()=>{
@@ -398,4 +408,32 @@ test('a generated token must never collide with a raw record ID or the preceding
   const first=review.view().items[0].token;
   assert.equal(first,token(1));
   assert.equal(review.view().items[0].token,token(2));
+});
+test('History signals only after completed refresh; recovery receives the refreshed revision', async()=>{
+  const esbuild=require('esbuild'), Module=require('node:module');
+  let release;
+  let pending=new Promise(r=>{release=r;});
+  globalThis.__historyFakeApi={getHistory:()=>pending,measureList:async()=>({ok:false})};
+  const fakeReact="const slots=[];let i=0,effects=[];exports.reset=()=>{i=0;effects=[];};exports.effects=()=>effects;exports.useState=v=>{const k=i++;if(!(k in slots))slots[k]=v;return [slots[k],x=>{slots[k]=typeof x==='function'?x(slots[k]):x;}];};exports.useEffect=f=>effects.push(f);";
+  const stubs=[[/^react$/,fakeReact],[/^react\/jsx-runtime$/,"exports.jsx=exports.jsxs=(type,props)=>({type,props});exports.Fragment='fragment';"],[/^lucide-react$/,"exports.Download=exports.RotateCcw=exports.ShieldCheck=exports.Undo2=()=>null;"],[/i18n\.js$/,"exports.useT=()=>k=>k;"],[/api\.js$/,"exports.api=globalThis.__historyFakeApi;"],[/RecoveryReview\.jsx$/,"exports.RecoveryReview='recovery-fixture';"],[/BeforeAfter\.jsx$/,"exports.ChangeEffect='effect-fixture';"],[/format\.jsx$/,"exports.fmtDate=x=>x;"],[/describeChange\.js$/,"exports.describeChange=()=>'';"]];
+  let cleanup;
+  try {
+    const out=await esbuild.build({stdin:{contents:"export {HistoryPage} from './src/features/history/HistoryPage.jsx'; export {reset,effects} from 'react';",resolveDir:ROOT,loader:'js'},bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',logLevel:'silent',plugins:[{name:'fixture',setup(b){b.onResolve({filter:/.*/},a=>{const x=stubs.find(([r])=>r.test(a.path));return x?{path:a.path,namespace:'fixture',pluginData:x[1]}:undefined;});b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.pluginData,loader:'js'}));}}]});
+    const m=new Module('history-refresh-fixture');m.paths=Module._nodeModulePaths(ROOT);m._compile(out.outputFiles[0].text,path.join(ROOT,'tests/recovery-review.test.cjs'));
+    const render=()=>{m.exports.reset();const tree=m.exports.HistoryPage({busy:false,measured:0}),nodes=[],texts=[];function visit(n){if(Array.isArray(n))return n.forEach(visit);if(typeof n==='string'){texts.push(n);return;}if(!n||!n.props)return;nodes.push(n);visit(n.props.children);}visit(tree);return {revision:nodes.find(n=>n.type==='recovery-fixture').props.historyRevision,texts};};
+    const initial=render();assert.equal(initial.revision,0);assert.ok(initial.texts.includes('hs.loading'));assert.ok(!initial.texts.includes('hs.empty'));
+    cleanup=m.exports.effects()[0]();
+    const waiting=render();assert.equal(waiting.revision,0,'pending service reply does not wake recovery');assert.ok(waiting.texts.includes('hs.loading'));assert.ok(!waiting.texts.includes('hs.empty'));
+    release([{action:'serviceOperation',detail:{operationState:'completed'},at:'2026-12-25T00:00:00Z'}]);
+    await new Promise(r=>setImmediate(r));
+    const loaded=render();assert.equal(loaded.revision,1,'completed history refresh signals recovery view');assert.ok(loaded.texts.includes('h.recordedHint'));assert.ok(!loaded.texts.includes('hs.loading'));assert.ok(!loaded.texts.includes('hs.empty'));
+    cleanup();pending=Promise.reject(new Error('synthetic IPC rejection'));cleanup=m.exports.effects()[0]();await new Promise(r=>setImmediate(r));
+    const failed=render();assert.equal(failed.revision,1);assert.ok(failed.texts.includes('hs.loadFailed'));assert.ok(failed.texts.includes('h.recordedHint'));assert.ok(!failed.texts.includes('hs.empty'));
+    cleanup();pending=Promise.resolve([]);cleanup=m.exports.effects()[0]();await new Promise(r=>setImmediate(r));
+    const empty=render();assert.equal(empty.revision,2);assert.ok(empty.texts.includes('hs.empty'));assert.ok(!empty.texts.includes('hs.loadFailed'));
+    cleanup();pending=Promise.resolve([null,{action:'malformed',detail:'x'}]);cleanup=m.exports.effects()[0]();await new Promise(r=>setImmediate(r));
+    const malformed=render();assert.equal(malformed.revision,2);assert.ok(malformed.texts.includes('hs.loadFailed'));assert.ok(!malformed.texts.includes('hs.empty'));
+    cleanup();pending=Promise.resolve([{action:'serviceOperation',detail:{operationState:'completed'},at:'2026-12-25T00:00:00Z'},null]);cleanup=m.exports.effects()[0]();await new Promise(r=>setImmediate(r));
+    const partial=render();assert.equal(partial.revision,2);assert.ok(partial.texts.includes('hs.loadFailed'));assert.ok(partial.texts.includes('h.recordedHint'));assert.ok(!partial.texts.includes('hs.empty'));
+  } finally {cleanup?.();delete globalThis.__historyFakeApi;}
 });

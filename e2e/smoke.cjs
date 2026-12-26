@@ -28,6 +28,36 @@ const sampleRecommendations = async () => ({ ok: true, data: [
   { key: 'powerLimit', group: 'cpu', cpuKind: 'intelHybrid', intel1314: true, ok: null, guide: 'powerLimit' },
 ] });
 sys.recommendations = async () => recommendationsFail ? { ok: false, error: 'SAMPLE first-read failure' } : sampleRecommendations();
+// Delayed synthetic status only: no real service or operation is run. The
+// History endpoint completes after the recovery row is already rendered.
+let historyFixture = null;
+const originalHistory = sys.operationHistory, originalRecoveryView = sys.operationRecoveryView;
+sys.operationHistory = async (...args) => {
+  if (!historyFixture) return originalHistory(...args);
+  const fixture = historyFixture;
+  fixture.historyCalls++;
+  await fixture.gate;
+  return [];
+};
+sys.operationRecoveryView = () => {
+  if (!historyFixture) return originalRecoveryView();
+  const fixture = historyFixture;
+  fixture.localReads++;
+  return { ok: true, unavailable: false, items: fixture.pending ? [{
+    token: '11111111-1111-4111-8111-000000000001', op: 'clean', state: 'unknown', ageMs: 0, attempts: 1,
+  }] : [], cap: { used: fixture.pending ? 1 : 0, limit: 500, full: false, known: true }, checkBatch: 16 };
+};
+const originalReconcile = sys.operationRecoveryReconcile, originalReconcileAll = sys.operationRecoveryReconcileAll;
+sys.operationRecoveryReconcile = (...args) => {
+  if (!historyFixture) return originalReconcile(...args);
+  historyFixture.unexpectedChecks++;
+  throw new Error('unexpected status check in delayed History fixture');
+};
+sys.operationRecoveryReconcileAll = (...args) => {
+  if (!historyFixture) return originalReconcileAll(...args);
+  historyFixture.unexpectedChecks++;
+  throw new Error('unexpected batch check in delayed History fixture');
+};
 sys.startupList = async () => ({ ok: true, data: [
   { source: 'HKCU', key: 'TuneSmokeSample', name: 'SAMPLE startup item (not executed)', enabled: true, admin: false },
 ] });
@@ -92,6 +122,25 @@ run.guard(async () => {
     const r = await js(`({ h1: document.querySelector('.main h1')?.textContent || '(no heading)', len: document.querySelector('.main')?.innerText.length || 0 })`);
     check(`page ${i} renders (${r.h1})`, r.h1 !== '(no heading)' && r.len > 50, r.len);
   }
+  // Actual Electron renderer through the normal page entry point: History
+  // recovery finishes after the local card first lists an unresolved row.
+  await js("document.querySelector('[data-page-id=settings]').click()");
+  await until(win, "document.querySelector('.main')?.dataset.page === 'settings'", v => v === true);
+  let releaseHistory;
+  const gate = new Promise(resolve => { releaseHistory = resolve; });
+  historyFixture = { gate, pending: true, historyCalls: 0, localReads: 0, unexpectedChecks: 0 };
+  try {
+    await js("document.querySelector('[data-page-id=history]').click()");
+    await until(win, "document.querySelectorAll('.recovery-check').length", n => n === 1);
+    run.need('delayed History reply: unresolved card was listed while background read is pending',
+      historyFixture.historyCalls === 1 && historyFixture.localReads >= 1);
+    check('pending History shows loading, not a false empty state', await js("document.querySelector('.main').innerText.includes('Loading activity history') && !document.querySelector('.main').innerText.includes('No changes yet.')"));
+    historyFixture.pending = false;
+    releaseHistory();
+    await until(win, "document.querySelectorAll('.recovery-check').length===0 && document.querySelector('.recovery-body .center-msg')?.textContent.includes('No changes are waiting')", v => v === true);
+    check('completed History refresh removes stale recovery card without a second service query',
+      historyFixture.historyCalls === 1 && historyFixture.localReads >= 2 && historyFixture.unexpectedChecks === 0);
+  } finally { releaseHistory(); historyFixture = null; }
   // the dialogs: power-limit guide from the performance center
   await js(`[...document.querySelectorAll('.nav-item')].find((b) => /מרכז ביצועים|Performance center/.test(b.textContent))?.click()`); await wait(1500);
   const retry = await js(`({ failed: !!document.querySelector('.scan-failed'), enabled: document.querySelector('header .btn-ghost')?.disabled === false })`);
