@@ -10,7 +10,7 @@ const { APP_ID, CHANNEL, FORMAT, message, verifyManifest, matchesAsset, matchesP
 const { createUpdater } = require('../electron/updates/controller.cjs');
 const { createInstalledUpdater } = require('../electron/updates/installed.cjs');
 const { signAsset } = require('../scripts/velopack-poc/fixture.cjs');
-const { pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments } = require('../scripts/velopack-poc/package.cjs');
+const { runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments } = require('../scripts/velopack-poc/package.cjs');
 const NOW = Date.now();
 const keys = crypto.generateKeyPairSync('ed25519');
 const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' });
@@ -292,4 +292,21 @@ test('staged Windows x64 SDK pruning preserves installed pinned dependency and r
     fs.writeFileSync(path.join(stagedNative,'unexpected.node'),'inert');
     assert.throws(()=>pruneStagedNative(root),/unexpected pinned SDK native contents/);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+
+test('external build stages have a bounded kill timeout; timeout fails without retry and normal failures remain failures',()=>{
+  let calls=0;
+  assert.throws(()=>runBuildStage('native packaging','fixture',[],(_exe,_args,options)=>{
+    calls++;assert.equal(options.timeout,300000);assert.equal(options.killSignal,'SIGKILL');
+    throw Object.assign(Error('timed out'),{code:'ETIMEDOUT'});
+  }),/native packaging exceeded 300 seconds; build stopped, no retry or publication/);
+  assert.equal(calls,1);
+  const failure=Object.assign(Error('fixture nonzero'),{status:1});
+  assert.throws(()=>runBuildStage('native packaging','fixture',[],()=>{throw failure;}),e=>e===failure);
+  assert.equal(runBuildStage('native packaging','fixture',[],()=>42),42);
+});
+
+test('real inert child process timeout fails closed (no native build or system changes)',()=>{
+  assert.throws(()=>runBuildStage('synthetic hung process',process.execPath,['-e','setInterval(()=>{},1000)'],undefined,100),/synthetic hung process exceeded 1 seconds/);
 });

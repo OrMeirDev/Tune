@@ -73,6 +73,13 @@ function packArguments({ packageDir, output, version, channel = CHANNEL, thumbpr
   if (thumbprint) args.push('--signParams', signedFixture ? fixtureSignParams(thumbprint) : signParams(thumbprint));
   return args;
 }
+// Bound the native external packaging stages; a hung tool is a failed build, never a partial
+// success or a silently retried run. Hosted runner disposal cleans up any abandoned children.
+const BUILD_TIMEOUT_MS=5*60*1000;
+function runBuildStage(label,exe,args,execute=execFileSync,timeout=BUILD_TIMEOUT_MS){
+  try{return execute(exe,args,{cwd:ROOT,stdio:'inherit',timeout,killSignal:'SIGKILL'});}
+  catch(e){if(e.code==='ETIMEDOUT')throw new Error(label+' exceeded '+Math.ceil(timeout/1000)+' seconds; build stopped, no retry or publication',{cause:e});throw e;}
+}
 function configSource(config) { return "'use strict';\nmodule.exports = Object.freeze(" + JSON.stringify(config) + ");\n"; }
 async function verifyPackaged(resources, manifest, config = null) {
   const asar = await import('@electron/asar');
@@ -125,8 +132,8 @@ async function main(argv = process.argv.slice(2)) {
   const app = path.join(output, 'stage'), extras = path.join(output, 'extras'), service = path.join(extras, 'service');
   fs.mkdirSync(app); fs.mkdirSync(extras);
   // Restore tools via `dotnet tool restore` before running; this command only builds.
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-service.cjs')], { cwd: ROOT, stdio: 'inherit' });
-  execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm run build'], { cwd: ROOT, stdio: 'inherit' });
+  runBuildStage('service compilation',process.execPath,[path.join(ROOT,'scripts','build-service.cjs')]);
+  runBuildStage('renderer build','cmd.exe',['/d','/s','/c','npm run build']);
   const manifest = require('../../electron/privilege/service-manifest.json');
   if (production || signedFixture) assert.equal(manifest.signer?.toUpperCase(), thumbprint, 'service signer must match preparation signer');
   else assert.ok(!manifest.signer, 'POC service must not be signed with production credentials');
@@ -158,7 +165,7 @@ async function main(argv = process.argv.slice(2)) {
     win32metadata: { ProductName: 'Tune', FileDescription: 'Tune', 'requested-execution-level': 'asInvoker' } });
   await verifyPackaged(path.join(packageDir, 'resources'), manifest, config);
   const release = path.join(output, 'feed');
-  execFileSync('dotnet', packArguments({ packageDir, output: release, version, channel, thumbprint, signedFixture }), { cwd: ROOT, stdio: 'inherit' });
+  runBuildStage('Velopack native packaging','dotnet',packArguments({packageDir,output:release,version,channel,thumbprint,signedFixture}));
   const name = fs.readdirSync(release).find(n => n.endsWith('-full.nupkg'));
   assert.ok(name, 'full update package missing');
   const unpack = path.join(output, 'verified-package');
@@ -196,4 +203,4 @@ async function main(argv = process.argv.slice(2)) {
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };
+module.exports = { runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };
