@@ -10,8 +10,12 @@ const [mode,marker]=process.argv.slice(2);
 assert.ok(['write','read'].includes(mode) && /^TUNE_POC_[a-f0-9-]{36}$/.test(marker||''),'synthetic marker required');
 const profile=path.join(process.env.APPDATA,'Tune');
 const file=path.join(profile,'license.bin');
-const own=path.join(process.env.RUNNER_TEMP,'tune-velopack-dpapi-probe');
-fs.mkdirSync(own,{recursive:true}); app.setPath('userData',own);
+// Electron 44 initializes Windows OSCrypt from the browser local_state (profile
+// Local State). A different userData directory creates a different protected key,
+// even for the same Windows user. Use exactly the fresh hosted installed profile.
+assert.ok(fs.lstatSync(profile).isDirectory()&&!fs.lstatSync(profile).isSymbolicLink(),'fresh synthetic profile required');
+app.setName('Tune');
+app.setPath('userData',profile);
 app.whenReady().then(()=>{
   const store=createProtectedStore({file,crypt:electronCrypt(safeStorage)});
   if(mode==='write'){

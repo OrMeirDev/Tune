@@ -35,3 +35,13 @@ test('dedicated workflow has only exact branch push, read-only permissions and n
     assert.ok(workflow.includes(step),step);
   }
 });
+
+test('real DPAPI probe uses the installed app profile for both protected bytes and Chromium local state',()=>{
+  const probe=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/profile-dpapi-probe.cjs'),'utf8');
+  assert.match(probe,/requireAcceptanceRunner\(\);/);
+  assert.match(probe,/profile=path\.join\(process\.env\.APPDATA,'Tune'\)/);
+  assert.match(probe,/file=path\.join\(profile,'license\.bin'\)/);
+  assert.match(probe,/app\.setName\('Tune'\)/);
+  assert.match(probe,/app\.setPath\('userData',profile\)/);
+  assert.ok(probe.indexOf("app.setPath('userData',profile)")<probe.indexOf('app.whenReady()'));
+});
