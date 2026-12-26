@@ -28,7 +28,8 @@ function assertLegacyHistory(before,after,version,phase,started,ended){
   const row=after[0],keys=version==='1.4.2'?['action','at','detail','id']:['action','at','detail'];
   assert.ok(row&&typeof row==='object');assert.deepEqual(Object.keys(row).sort(),keys);
   assert.equal(row.action,'service');
-  const at=Date.parse(row.at);assert.ok(Number.isFinite(at)&&new Date(at).toISOString()===row.at&&at>=started&&at<=ended,'legacy action timestamp within actual installer phase');
+  const at=Date.parse(row.at),iso=Number.isFinite(at)&&new Date(at).toISOString()===row.at;
+  assert.ok(iso&&at>=started&&at<=ended,'legacy action timestamp within actual installer phase (ISO '+iso+', start delta ms '+(iso?at-started:'invalid')+', observed end delta ms '+(iso?at-ended:'invalid')+')');
   if(version==='1.4.2'){
     assert.match(row.id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     assert.ok(!before.some(item=>item?.id===row.id),'legacy history ID must be new');
@@ -39,6 +40,14 @@ function assertLegacyHistory(before,after,version,phase,started,ended){
     assert.equal(row.detail.installed,true);assert.equal(row.detail.at,'setup');
     assert.match(row.detail.pawnio,/^(?:present|installed|reboot|failed \(\-?\d+\)|failed: [^\r\n]+)$/);
   }
+}
+// The initial NSIS uninstaller launcher can exit before its temporary child runs
+// customRemoveFiles/ExecWait. Record the upper bound only after actual completion
+// (service/file/shortcut removal) AND observing the history bytes, not parent exit.
+function observeLegacyHistory(before,read,version,phase,started,now=Date.now){
+  const after=read(),observed=now();
+  assertLegacyHistory(before,after,version,phase,started,observed);
+  return after;
 }
 async function cutover(fixture,old,targetSetup){
   const nsis=path.join(process.env.LOCALAPPDATA,'Programs','Tune'),oldExe=path.join(nsis,'Tune.exe'),oldUninstall=path.join(nsis,'Uninstall Tune.exe');
@@ -58,7 +67,6 @@ async function cutover(fixture,old,targetSetup){
   const setupStarted=Date.now();
   const oldChild=Native(installer,['/S']);
   await until('NSIS install exits',()=>oldChild.exitCode!==null,240);assert.equal(oldChild.exitCode,0);
-  const setupEnded=Date.now();
   assert.equal(installedVersion(oldExe),old.version);assert.equal(installedPids(oldExe).length,0,'old installer may not launch live updater');
   if(old.version==='1.3.1'){
     const legacy=await until('legacy registered service',()=>runExe('powershell.exe',['-NoProfile','-Command',"(Get-CimInstance Win32_Service -Filter \"Name='TuneService'\").PathName"]).trim(),120);
@@ -69,8 +77,8 @@ async function cutover(fixture,old,targetSetup){
   // Old setup must not corrupt an existing protected profile. Prove its actual encrypted
   // bytes before setup, then re-read after the old setup before making the backup.
   const afterSetup=profileHashes(profile);assertNonHistoryBytes(afterSetup,expected);
-  assertLegacyHistory(previousHistory,readHistory(profile),old.version,'setup',setupStarted,setupEnded);
-  previousHistory=readHistory(profile);expected=afterSetup;
+  previousHistory=observeLegacyHistory(previousHistory,()=>readHistory(profile),old.version,'setup',setupStarted);
+  expected=afterSetup;
   dpapi('read',marker);
   // Chromium may update Local State bookkeeping on a successful read; backup the exact
   // post-read bytes, and still demand identical settings/history/licence bytes.
@@ -81,7 +89,6 @@ async function cutover(fixture,old,targetSetup){
   fs.cpSync(profile,backup,{recursive:true,errorOnExist:true,force:false});assert.deepEqual(profileHashes(backup),expected);
   const removeStarted=Date.now();
   const un=Native(oldUninstall,['/S']);await until('old NSIS uninstall exits',()=>un.exitCode!==null,180);assert.equal(un.exitCode,0);
-  const removeEnded=Date.now();
   await until('old NSIS app and service removed before new Setup',()=>!fs.existsSync(oldExe)&&!fs.existsSync(oldUninstall)&&serviceAbsent(),120);
   const remnants=runExe('powershell.exe',['-NoProfile','-Command',"$un=@(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName -match '^Tune(?:\\s|$)'}); $links=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')) | Where-Object {Test-Path -LiteralPath (Join-Path $_ 'Tune.lnk')}; if($un.Count -eq 0 -and @($links).Count -eq 0){'absent'}else{'present'}"]).trim();
   assert.equal(remnants,'absent','old uninstall entry and shortcuts removed before new Setup');
@@ -93,7 +100,7 @@ async function cutover(fixture,old,targetSetup){
     assert.deepEqual(profileHashes(profile),expected,'restored complete verified backup');
   }else{
     assertNonHistoryBytes(profileHashes(profile),expected);
-    assertLegacyHistory(previousHistory,readHistory(profile),old.version,'remove',removeStarted,removeEnded);
+    observeLegacyHistory(previousHistory,()=>readHistory(profile),old.version,'remove',removeStarted);
   }
   const preservedHistory=readHistory(profile);
   const setup=Native(targetSetup,['--silent','--installto',instRoot]);await until('Velopack Setup exits',()=>setup.exitCode!==null,240);assert.equal(setup.exitCode,0);
@@ -105,11 +112,18 @@ async function cutover(fixture,old,targetSetup){
     assert.deepEqual(migratedHistory.slice(0,preservedHistory.length),preservedHistory,'all original and legitimate legacy audit rows survived migration');
     assert.ok(migratedHistory.some(h=>h.id===id));
     const licensing=await app.evalJS('window.tune.licenseStatus()');assert.equal(licensing.data.storage,'dpapi');
-    // Skip the old-user welcome if shown, then use the actual Settings consent.
-    if(await app.evalJS("!!document.querySelector('[data-onboarding-skip]')")){
-      await app.evalJS("document.querySelector('[data-onboarding-skip]').click()");
-      await until('old-profile onboarding skip completes',()=>app.evalJS("!document.querySelector('[data-onboarding-skip]')"));
-    }
+    // Legacy settings have no onboarding decision. Wait for the renderer effect to
+    // open the actual prompt (a one-off DOM check can miss it); verify the skip persisted.
+    assert.equal(settings.onboarding.status,null,'old profile must initially require a current policy decision');
+    await until('old-profile onboarding prompt is available',()=>app.evalJS("!!document.querySelector('[data-onboarding-skip]:not([disabled])')"));
+    await app.evalJS("document.querySelector('[data-onboarding-skip]').click()");
+    await until('old-profile onboarding skip completes',async()=>{
+      const saved=await app.evalJS('window.tune.getSettings()');
+      return saved.onboarding.status==='deferred'&&await app.evalJS("!document.querySelector('[data-onboarding-skip]')");
+    });
+    const deferred=await app.evalJS('window.tune.getSettings()');
+    assert.equal(deferred.lang,'he');assert.equal(deferred.sound,false);
+    assert.ok(Object.values(deferred.onboarding.consent).every(value=>value===false));
     await go(app,'settings');await button(app,'.setting button.btn-primary','התקן');
     const current=await until('new service explicitly opted in',()=>serviceSnapshot(),180);
     const status=await app.evalJS('window.tune.serviceStatus()');assert.equal(status.current,true);assert.equal(status.needsUpdate,false);
@@ -135,4 +149,4 @@ async function main(){
   for(const old of OLD)await cutover(fixture,old,path.join(feed,names[0]));
 }
 if(require.main===module)main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-module.exports={OLD,profileHashes,assertLegacyHistory,assertNonHistoryBytes};
+module.exports={OLD,profileHashes,assertLegacyHistory,assertNonHistoryBytes,observeLegacyHistory};

@@ -88,7 +88,7 @@ test('legacy cutover proves protected profile before old Setup, after old Setup 
   const write=source.indexOf("dpapi('write',marker)"),old=source.indexOf('const oldChild=Native'),backup=source.indexOf('const backup=path.join'),uninstall=source.indexOf('const un=Native'),newSetup=source.indexOf('const setup=Native');
   assert.ok(write<old&&old<backup&&backup<uninstall&&uninstall<newSetup);
   assert.match(source.slice(old,backup),/assertNonHistoryBytes\(afterSetup,expected\)/);
-  assert.match(source.slice(old,backup),/assertLegacyHistory\(previousHistory,readHistory\(profile\),old.version,'setup',setupStarted,setupEnded\)/);
+  assert.match(source.slice(old,backup),/observeLegacyHistory\(previousHistory,\(\)=>readHistory\(profile\),old.version,'setup',setupStarted\)/);
   assert.match(source.slice(old,backup),/dpapi\('read',marker\)/);
   assert.match(source.slice(newSetup),/licensing.data.storage,'dpapi'/);
 });
@@ -135,4 +135,31 @@ test('NSIS history exception cannot relax byte checks for settings, licence or D
   const before={'settings.json':'a','history.json':'b','license.bin':'c','Local State':'d'};
   assert.doesNotThrow(()=>assertNonHistoryBytes({...before,'history.json':'changed'},before));
   for(const name of ['settings.json','license.bin','Local State'])assert.throws(()=>assertNonHistoryBytes({...before,[name]:'wrong'},before));
+});
+
+
+test('legacy action written after NSIS launcher exit is accepted only within actual observed completion',()=>{
+  const {observeLegacyHistory}=require('../scripts/velopack-poc/nsis-cutover.cjs');
+  const started=1000,launcherExit=2000,completed=3000;
+  const before=[{id:'original',action:'service',detail:{installed:true},at:new Date(started-100).toISOString()}];
+  const row={action:'service',detail:{installed:false},at:new Date(launcherExit+100).toISOString()};
+  const actual=[row,...before];let read=false;
+  assert.deepEqual(observeLegacyHistory(before,()=>{read=true;return actual;},'1.3.1','remove',started,()=>{assert.equal(read,true);return completed;}),actual);
+  for(const timestamp of [started-1,completed+1]){
+    assert.throws(()=>observeLegacyHistory(before,()=>[{...row,at:new Date(timestamp).toISOString()},...before],'1.3.1','remove',started,()=>completed),/ISO true, start delta ms .* observed end delta ms/);
+  }
+  assert.throws(()=>observeLegacyHistory(before,()=>[{...row,at:'bad'},...before],'1.3.1','remove',started,()=>completed),/ISO false/);
+  const source=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/nsis-cutover.cjs'),'utf8');
+  assert.ok(source.indexOf("assert.equal(remnants,'absent'")<source.indexOf("observeLegacyHistory(previousHistory,()=>readHistory(profile),old.version,'remove'"));
+  assert.doesNotMatch(source,/const removeEnded=Date.now\(\)/);
+});
+
+test('legacy profile onboarding must wait for explicit prompt and persisted all-off decision before service consent',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../scripts/velopack-poc/nsis-cutover.cjs'),'utf8');
+  const prompt=source.indexOf('old-profile onboarding prompt is available');
+  const persisted=source.indexOf("saved.onboarding.status==='deferred'");
+  const consent=source.indexOf('Object.values(deferred.onboarding.consent).every');
+  const service=source.indexOf("await go(app,'settings');");
+  assert.ok(prompt>0&&prompt<persisted&&persisted<consent&&consent<service);
+  assert.match(source,/assert.equal\(settings.onboarding.status,null/);
 });
