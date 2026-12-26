@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'), assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const { dpapiFailure, moveInterruptedCurrent, requireAcceptanceRunner, assertLockedRefusal }=require('../scripts/velopack-poc/acceptance.cjs');
+const { resolveDpapiElectron, dpapiFailure, moveInterruptedCurrent, requireAcceptanceRunner, assertLockedRefusal }=require('../scripts/velopack-poc/acceptance.cjs');
 const BRANCH='refs/heads/experiment/velopack-qa-integrated-20261226';
 const env={CI:'true',GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Windows',TUNE_VELOPACK_POC:'1',GITHUB_REF:BRANCH,GITHUB_EVENT_NAME:'push'};
 test('acceptance guard requires exact opted-in experiment branch on disposable hosted Windows',()=>{
@@ -89,4 +89,24 @@ test('legacy cutover proves protected profile before old Setup, after old Setup 
   assert.ok(write<old&&old<backup&&backup<uninstall&&uninstall<newSetup);
   assert.match(source.slice(old,backup),/assert\.deepEqual\(profileHashes\(profile\),expected\);\s+dpapi\('read',marker\)/);
   assert.match(source.slice(newSetup),/licensing.data.storage,'dpapi'/);
+});
+
+
+test('pinned Electron runtime preflight resolves the ordinary CI missing-dist case without a PATH fallback',t=>{
+  const os=require('node:os'),root=fs.mkdtempSync(path.join(os.tmpdir(),'tune-lazy-electron-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir=path.join(root,'node_modules','electron'),dist=path.join(dir,'dist');fs.mkdirSync(dir,{recursive:true});
+  const version=require('../package.json').devDependencies.electron;
+  fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({devDependencies:{electron:version}}));
+  fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify({version}));
+  const installer=path.join(dir,'install.js');fs.writeFileSync(installer,'// inert');
+  const exe=path.join(dist,'electron.exe');
+  assert.throws(()=>require('node:child_process').execFileSync(exe,[]),e=>e.code==='ENOENT');
+  let calls=0;
+  const install=(program,args,timeout)=>{calls++;assert.equal(program,process.execPath);assert.deepEqual(args,[installer]);assert.equal(timeout,180000);fs.mkdirSync(dist);fs.writeFileSync(exe,'inert');fs.writeFileSync(path.join(dist,'version'),'v'+version);fs.writeFileSync(path.join(dir,'path.txt'),'electron.exe');};
+  assert.equal(resolveDpapiElectron({root,install}),exe);assert.equal(calls,1);
+  assert.equal(resolveDpapiElectron({root,install}),exe);assert.equal(calls,1);
+  fs.writeFileSync(path.join(dist,'version'),'wrong');
+  assert.throws(()=>resolveDpapiElectron({root,install}),/exact Electron runtime version/);assert.equal(calls,1);
+  fs.unlinkSync(exe);
+  assert.throws(()=>resolveDpapiElectron({root,install:()=>{throw Object.assign(Error('fixture'),{code:'ETIMEDOUT'});}}),/ETIMEDOUT/);
 });

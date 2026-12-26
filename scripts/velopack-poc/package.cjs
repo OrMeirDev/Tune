@@ -107,6 +107,20 @@ async function verifyPackaged(resources, manifest, config = null) {
   assert.equal(asar.extractFile(archive,path.join(...LICENSE_PATH)).toString(),sdkLicense(),'exact Velopack license must ship');
   verifyServiceBundle(path.join(resources, 'service'), manifest);
 }
+// Windows PowerShell 5.1 must load modules from its own $PSHOME, not inherited pwsh
+// PSModulePath. Use the same trusted module isolation as build-service.cjs. Missing or
+// invalid signature evidence must terminate before any release metadata is created.
+function readAuthenticodeSignature(file,execute=execFileSync){
+  const quoted="'"+file.replace(/'/g,"''")+"'";
+  const command="$ErrorActionPreference='Stop'; $env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules'); Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; " +
+    '$s=Get-AuthenticodeSignature -LiteralPath '+quoted+' -ErrorAction Stop; '+
+    "if ($null -eq $s -or $null -eq $s.SignerCertificate) { throw 'Missing Authenticode signer evidence' }; "+
+    '@{Status=[string]$s.Status;Thumbprint=$s.SignerCertificate.Thumbprint;Timestamped=($null -ne $s.TimeStamperCertificate);SelfSigned=($s.SignerCertificate.Subject -eq $s.SignerCertificate.Issuer);ExpiresUtc=[long]([DateTimeOffset]$s.SignerCertificate.NotAfter).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress';
+  const raw=execute('powershell.exe',['-NoProfile','-NonInteractive','-Command',command],{encoding:'utf8',timeout:30000});
+  const signature=JSON.parse(raw);
+  assert.ok(signature&&typeof signature.Status==='string'&&/^[0-9A-Fa-f]{40}$/.test(signature.Thumbprint)&&typeof signature.Timestamped==='boolean'&&typeof signature.SelfSigned==='boolean'&&Number.isFinite(signature.ExpiresUtc),'incomplete Authenticode signer evidence');
+  return signature;
+}
 async function main(argv = process.argv.slice(2)) {
   if (argv.length !== 4 || argv[0] !== '--version' || !['--fixture-config','--signed-fixture-config','--production-config'].includes(argv[2]))
     throw Error('usage: --version <version> --fixture-config|--production-config <runner JSON>');
@@ -193,10 +207,7 @@ async function main(argv = process.argv.slice(2)) {
     for (const file of [path.join(release,setup), path.join(unpack,'lib','app','Tune.exe'),
       path.join(unpack,'lib','app','resources','service','TuneService.exe'),
       path.join(unpack,'lib','app','resources','app.asar.unpacked',...NATIVE_PATH,WIN_NATIVE)]) {
-      const quoted = "'" + file.replace(/'/g,"''") + "'";
-      const raw = execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
-        '$s=Get-AuthenticodeSignature -LiteralPath '+quoted+'; @{Status=[string]$s.Status;Thumbprint=$s.SignerCertificate.Thumbprint;Timestamped=($null -ne $s.TimeStamperCertificate);SelfSigned=($s.SignerCertificate.Subject -eq $s.SignerCertificate.Issuer);ExpiresUtc=[long]([DateTimeOffset]$s.SignerCertificate.NotAfter).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress'],{encoding:'utf8'});
-      const signature=JSON.parse(raw);
+      const signature=readAuthenticodeSignature(file);
       if (production) assertSignatureResult(signature,thumbprint);
       else { assert.equal(signature.Status,'Valid');assert.equal(signature.Thumbprint,thumbprint);assert.equal(signature.SelfSigned,true); }
     }
@@ -212,4 +223,4 @@ async function main(argv = process.argv.slice(2)) {
   }
 }
 if (require.main === module) main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
-module.exports = { serviceSignExclusion, runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };
+module.exports = { readAuthenticodeSignature, serviceSignExclusion, runBuildStage, pruneStagedNative, requireDisposable, configForFixture, stagePackage, verifyServiceBundle, verifyPackaged, configSource, packArguments, main };

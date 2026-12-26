@@ -101,8 +101,25 @@ function dpapiFailure(mode,e){
   const signal=['SIGTERM','SIGKILL','SIGINT'].includes(e.signal)?e.signal:'none';
   return Error('DPAPI synthetic '+mode+' failed at '+stage+' (exit '+(Number.isInteger(e.status)?e.status:'unknown')+', code '+code+', signal '+signal+')');
 }
+// Electron 44's npm package lazy-downloads its binary when the CLI/require is first used.
+// Ordinary upgrade CI does not run E2E first, and @electron/packager uses a separate cache.
+// Explicitly install the pinned LOCAL package's runtime if absent, never resolve another
+// Electron from PATH or accept an override distribution. Only called inside hosted acceptance.
+function resolveDpapiElectron({root=ROOT,install=runExe}={}){
+  const dir=path.join(root,'node_modules','electron'),expected=require(path.join(root,'package.json')).devDependencies.electron;
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8')).version,expected,'exact pinned Electron package');
+  const exe=path.join(dir,'dist','electron.exe'),installer=path.join(dir,'install.js');
+  if(!fs.existsSync(exe)) {
+    assert.ok(fs.lstatSync(installer).isFile(),'exact local Electron installer script');
+    try{install(process.execPath,[installer],180000);}catch(e){throw Error('pinned Electron runtime preparation failed ('+String(e.code||e.status||'unknown')+')');}
+  }
+  assert.ok(fs.lstatSync(exe).isFile()&&!fs.lstatSync(exe).isSymbolicLink(),'pinned Electron executable required');
+  assert.equal(fs.readFileSync(path.join(dir,'path.txt'),'utf8').trim(),'electron.exe');
+  assert.equal(fs.readFileSync(path.join(dir,'dist','version'),'utf8').trim().replace(/^v/,''),expected,'exact Electron runtime version');
+  return exe;
+}
 function dpapi(mode,marker){
-  const electron=path.join(ROOT,'node_modules','electron','dist','electron.exe');
+  const electron=resolveDpapiElectron();
   let output;
   try{output=runExe(electron,[path.join(__dirname,'profile-dpapi-probe.cjs'),mode,marker],90000);}
   catch(e){throw dpapiFailure(mode,e);}
@@ -324,4 +341,4 @@ async function main(){
   }
 }
 if(require.main===module)main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-module.exports={dpapiFailure,moveInterruptedCurrent,requireAcceptanceRunner,assertLockedRefusal,serviceSnapshot,serviceAbsent,Native,openStub,closeApp,button,go,dpapi,assertProfile};
+module.exports={resolveDpapiElectron,dpapiFailure,moveInterruptedCurrent,requireAcceptanceRunner,assertLockedRefusal,serviceSnapshot,serviceAbsent,Native,openStub,closeApp,button,go,dpapi,assertProfile};

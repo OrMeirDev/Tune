@@ -3,7 +3,7 @@ const test = require('node:test'), assert = require('node:assert/strict'), crypt
 const { APP_ID, CHANNEL, PRODUCTION_CHANNEL, verifyManifest } = require('../electron/updates/manifest.cjs');
 const { REPO, MANIFEST_URL, productionConfig, readProductionManifest } = require('../electron/updates/production-source.cjs');
 const { requireProductionPreparation, requireSignedFixture, signParams, assertSignatureResult, signProductionAsset } = require('../scripts/velopack-poc/production.cjs');
-const { packArguments } = require('../scripts/velopack-poc/package.cjs');
+const { readAuthenticodeSignature, packArguments } = require('../scripts/velopack-poc/package.cjs');
 const { createUpdater } = require('../electron/updates/controller.cjs');
 const keys = crypto.generateKeyPairSync('ed25519'), pub = keys.publicKey.export({ type:'spki',format:'pem' }).toString(),
   priv = keys.privateKey.export({ type:'pkcs8',format:'pem' });
@@ -138,4 +138,21 @@ test('day-eight expired production metadata refuses current, older and pending c
   assert.deepEqual(fs.readFileSync(path.join(dir,a.FileName)),bytes);
   for(const [c,status] of [[current,'none'],[older,'available'],[ready,'ready']]){assert.equal(await c.updater.check(),true);assert.equal(c.status(),status);assert.equal(c.applies(),0);assert.equal(c.downloads(),0);}
   assert.equal(await ready.updater.install(),true);assert.equal(ready.applies(),1);assert.equal(ready.downloads(),0);
+});
+
+
+test('final signature verifier isolates Windows PowerShell modules and refuses missing or incomplete evidence',()=>{
+  const valid={Status:'Valid',Thumbprint:signer,Timestamped:true,SelfSigned:false,ExpiresUtc:now+86400000};
+  const result=readAuthenticodeSignature("C:/fixture/owner's file.exe",(exe,args,options)=>{
+    assert.equal(exe,'powershell.exe');assert.equal(options.timeout,30000);
+    assert.deepEqual(args.slice(0,3),['-NoProfile','-NonInteractive','-Command']);
+    const cmd=args[3];assert.match(cmd,/\$ErrorActionPreference='Stop'/);assert.match(cmd,/\$env:PSModulePath=\[IO.Path\]::Combine\(\$PSHOME,'Modules'\)/);
+    assert.match(cmd,/Import-Module Microsoft.PowerShell.Security -ErrorAction Stop/);
+    assert.match(cmd,/Get-AuthenticodeSignature -LiteralPath 'C:\/fixture\/owner''s file.exe' -ErrorAction Stop/);
+    assert.match(cmd,/Missing Authenticode signer evidence/);
+    return JSON.stringify(valid);
+  });
+  assert.deepEqual(result,valid);assert.doesNotThrow(()=>assertSignatureResult(result,signer));
+  for(const change of [{Thumbprint:null},{Timestamped:null},{ExpiresUtc:null},{SelfSigned:null}])assert.throws(()=>readAuthenticodeSignature('fixture',()=>JSON.stringify({...valid,...change})),/incomplete Authenticode signer evidence/);
+  assert.throws(()=>readAuthenticodeSignature('fixture',()=>{throw Error('CouldNotAutoloadMatchingModule');}),/CouldNotAutoloadMatchingModule/);
 });
